@@ -12,7 +12,7 @@ process; external agents only ever talk to it over a local Unix socket.
 ```
                        +-------------------------------------------+
                        |            GUI process (vault.gui)         |
-                       |  QApplication + MainWindow                 |
+                       |  QApplication + ShellWindow (QWebEngine)   |
    you  ──────────────►|  VaultApplication  ── Service ── VaultSession
                        |        │                  │            │
                        |        │            in-process          │
@@ -32,7 +32,11 @@ process; external agents only ever talk to it over a local Unix socket.
 * **GUI process** (`bin/secure-vault` → `python -m vault` → `vault.gui:main`). It owns
   the `VaultSession` (meta, index, blob store, encrypted content store, master key) and
   serves the socket. The UI calls the *same* `Service` in-process with `role="ui"`; it
-  does not go through the socket.
+  does not go through the socket. The interface is the SPA in `src/vault/webui`, loaded into
+  a `QWebEngineView` from `vault://app/index.html`: reads are served by a custom-scheme
+  handler and writes go through a QWebChannel bridge into the same `WebAPI`. **No HTTP
+  listener and no token exist in this mode**, so the page cannot be reached from a browser or
+  another process; `--classic` builds the old widget window.
 * **MCP bridge** (`bin/secure-vault-mcp` → `python -m vault.mcp`). A thin, stateless
   process spawned by the agent runtime. It speaks JSON-RPC 2.0 over stdio and forwards
   every call to the socket with the `mcp` token. It never touches vault files and never

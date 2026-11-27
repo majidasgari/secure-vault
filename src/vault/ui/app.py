@@ -248,17 +248,23 @@ class VaultApplication(QObject):
         language: str = "fa",
         no_tray: bool = False,
         self_test: bool = False,
+        ui_mode: str = "classic",
         session_loader: Callable[[Path], Any] | None = None,
         vault_creator: Callable[[Path, str], Any] | None = None,
         vault_importer: Callable[..., Any] | None = None,
         parent: Any = None,
     ) -> None:
-        """Create the controller for ``home`` (no session yet)."""
+        """Create the controller for ``home`` (no session yet).
+
+        ``ui_mode`` picks the window: ``"shell"`` embeds the web UI in Qt (the default in the
+        app), ``"classic"`` builds the widget window (kept for ``--classic`` and the self-test).
+        """
         super().__init__(parent)
         self.qapp = qapp
         self.home = Path(home)
         self.no_tray = no_tray
         self.self_test = self_test
+        self.ui_mode = "shell" if str(ui_mode) == "shell" else "classic"
         self._session_loader = session_loader
         self._vault_creator = vault_creator
         self._vault_importer = vault_importer
@@ -466,7 +472,11 @@ class VaultApplication(QObject):
             self.service = Service(session, on_secret_request=self._on_secret_request)
             session.on_activity = self._on_activity
             self._start_server()
-            self._start_web()
+            # The standalone web UI existed for a browser tab. The desktop app now embeds the
+            # same page in-process, so there is no listener, no token and no second UI to keep
+            # in sync; only the classic widget window still offers it (--classic).
+            if self.ui_mode == "classic":
+                self._start_web()
         self._build_tray()
         self._build_main_window()
         self._sync_editor_web()
@@ -477,24 +487,37 @@ class VaultApplication(QObject):
         return self.window  # type: ignore[return-value]
 
     def _build_main_window(self) -> None:
-        """Create the main window once and refresh it."""
+        """Create the main window once (the embedded web UI, or the classic widget window)."""
         if self.window is None:
-            self.window = MainWindow(self)
-            self.hub.subscribe(self.window.browser.refresh)
-            self.hub.subscribe(self.window.log_panel.refresh_soon)
-            self.window.editor.open_in_browser.connect(self.open_in_browser)
-            self.window.editor.note_changed.connect(self.set_file_note)
-            self.window.editor.history_requested.connect(self.open_versions)
-            # The arrangement the user left behind (window geometry, the four panel docks and
-            # which one is raised) is theirs: restore it before the window is shown.
-            self.window.restore_layout(self.config.window)
+            if self.ui_mode == "shell":
+                from ..shell.window import ShellWindow
+
+                self.window = ShellWindow(self)
+                self.hub.subscribe(self.window.refresh)
+                self.window.restore_layout(self.config.window)
+                self.window.load()
+            else:
+                self.window = MainWindow(self)
+                self.hub.subscribe(self.window.browser.refresh)
+                self.hub.subscribe(self.window.log_panel.refresh_soon)
+                self.window.editor.open_in_browser.connect(self.open_in_browser)
+                self.window.editor.note_changed.connect(self.set_file_note)
+                self.window.editor.history_requested.connect(self.open_versions)
+                # The arrangement the user left behind (window geometry, the four panel docks and
+                # which one is raised) is theirs: restore it before the window is shown.
+                self.window.restore_layout(self.config.window)
             if self.start_minimized and self.tray_available():
                 self.window.hide()
             else:
                 self.window.show()
+            return
+        if self.ui_mode == "shell":
+            # Re-unlocking starts the page clean: nothing secret was ever in its DOM, but a fresh
+            # document is the simplest correct state after a lock.
+            self.window.load()
         else:
             self.window.refresh()
-            self.window.show()
+        self.window.show()
 
     def _build_tray(self) -> None:
         """Create the tray icon when allowed and available."""
@@ -505,12 +528,14 @@ class VaultApplication(QObject):
         self.tray = TrayIcon(
             icon_path=app_paths().assets_dir / "icon.svg",
             on_show=self._show_window,
-            on_open_web=self.open_web,
-            on_copy_link=self.copy_web_link,
+            # The embedded page needs no link and no browser: the tray only offers those in the
+            # classic window, where a separate tab can still exist.
+            on_open_web=self.open_web if self.ui_mode == "classic" else None,
+            on_copy_link=self.copy_web_link if self.ui_mode == "classic" else None,
             on_lock=self.lock,
             on_search=self._show_search,
             on_settings=self.open_settings,
-            on_recent=self.open_in_browser,
+            on_recent=self.open_in_browser if self.ui_mode == "classic" else self.open_path,
             on_sync=self.sync_now,
             on_take_control=self.take_write_access,
             on_new_note=self.new_note,
@@ -1000,8 +1025,15 @@ class VaultApplication(QObject):
         except Exception:  # noqa: BLE001 - still show the unlock screen
             pass
         if self.window is not None:
-            self.window.editor.clear()
+            editor = getattr(self.window, "editor", None)
+            if editor is not None:
+                editor.clear()
             self.window.set_current_path(None)
+            push = getattr(self.window, "push_event", None)
+            if callable(push):
+                # The page clears its DOM on the event: nothing rendered before the lock stays
+                # behind the unlock screen.
+                push({"event": "lock", "locked": True})
         if self._external is not None:
             self._external.close_all()          # never leave a decrypted copy behind
         self.show_unlock(auto_scan=auto_scan)
@@ -1067,6 +1099,18 @@ class VaultApplication(QObject):
         """List the direct children of ``path`` (metadata works while locked)."""
         result = self.dispatch_ui("vault.list_folder", {"path": self._api(path)})
         return list(result.get("entries", []))
+
+    def _current_folder(self) -> str:
+        """The folder the user is in, from whichever window is showing it."""
+        if self.window is None:
+            return "/"
+        folder = getattr(self.window, "current_folder", None)
+        if isinstance(folder, str) and folder:
+            return folder
+        browser = getattr(self.window, "browser", None)
+        if browser is not None:
+            return str(getattr(browser, "current_folder", "/") or "/")
+        return "/"
 
     def stat(self, path: str) -> dict:
         """Return the listing entry for ``path``."""
@@ -1145,6 +1189,8 @@ class VaultApplication(QObject):
 
     def open_path(self, path: str) -> bool:
         """Open a file honoring the sensitivity rules (SPEC/03 §2.4)."""
+        if self.ui_mode == "shell":
+            return self.open_from_shell(path) != "error"
         api = self._api(path)
         try:
             entry = self.stat(api)
@@ -1200,6 +1246,56 @@ class VaultApplication(QObject):
             self._log_secretfile(api)
         return True
 
+    def open_from_shell(self, path: str) -> str:
+        """Open ``path`` for the embedded page and say who shows it.
+
+        Returns ``"native"`` when the shell handled it (secret levels and pictures: the native
+        viewer, exactly as in ``--classic``), ``"page"`` when the page should render it, and
+        ``"error"`` when the path is unknown. The page's own click flow asks this before reading,
+        which is what keeps ``secret``/``secretfile`` bytes out of the web engine.
+        """
+        api = self._api(path)
+        try:
+            entry = self.stat(api)
+        except VaultError as exc:
+            QMessageBox.warning(self.window, i18n.tr("app.title"), error_message(exc))
+            return "error"
+        level = str(entry.get("sensitivity", "normal"))
+        if entry.get("is_dir"):
+            self.window.open_folder(api)
+            return "page"
+        try:
+            note = self.file_note(api)
+        except VaultError:
+            note = None
+        if image_view.looks_like_image(api):
+            if level != "normal" and not self._confirm(level, api):
+                return "native"
+            data = self.read_bytes(api)
+            if image_view.decode(data) is None:
+                QMessageBox.warning(
+                    self.window, i18n.tr("image.title"), i18n.tr("image.unsupported")
+                )
+                return "native"
+            self.window.open_image(api, data, sensitivity=level, note=note or "")
+            if level == "secret":
+                notifications.notify(
+                    i18n.tr("notification.secret_opened"), api, tray=self.tray
+                )
+            elif level != "normal":
+                self._log_secretfile(api)
+            return "native"
+        if level != "normal":
+            # Both secret levels are shown by the native viewer here, never in the page.
+            if not self._confirm(level, api):
+                return "native"
+            content = self.read(api)
+            viewer.open_viewer(self.window, api, content, tray=self.tray, controller=self)
+            self._log_secretfile(api)
+            return "native"
+        self.window.open_page(api)
+        return "page"
+
     def _confirm(self, level: str, path: str) -> bool:
         """Ask the user to confirm opening a confidential file."""
         if self.confirm_hook is not None:
@@ -1245,7 +1341,7 @@ class VaultApplication(QObject):
         tap) produces a note you can type into immediately.
         """
         folder = self._last_note_folder() or (
-            self.window.browser.current_folder if self.window else "/"
+            self._current_folder()
         )
         path = self._free_note_path(folder)
         try:
@@ -1289,19 +1385,16 @@ class VaultApplication(QObject):
         values = prompt_card(self.window)
         if values is None:
             return
-        from ..core.credentials import (
-            CARD_CATEGORY,
-            build_card_body,
-            credential_path,
-            parse_body,
-            safe_name,
-        )
+        from ..core.credentials import build_card_body, parse_body, safe_name
 
         body = build_card_body(**values)
         # The body's own heading is the entry's name (``<بانک> — کارت <۴ رقم آخر>``): deriving it
         # from the body keeps the file name and the title the viewer shows one single rule.
         title = str(parse_body(body)["title"]) or i18n.tr("card.new_title")
-        folder, name = credential_path(safe_name(title, fallback="کارت بانکی"), CARD_CATEGORY).rsplit("/", 1)
+        # The user's folder is where the card goes: "new card" is a new *file* in the folder they
+        # are standing in, not a trip to a canned category folder.
+        folder = self._current_folder().rstrip("/")
+        name = safe_name(title, fallback=i18n.tr("card.new_title")) + ".md"
         path = self._unique_path(folder, name)
         try:
             self.dispatch_ui(
@@ -1353,19 +1446,30 @@ class VaultApplication(QObject):
             pass
 
     def new_folder(self) -> None:
-        """Create a new folder in the selected folder."""
-        from PySide6.QtWidgets import QInputDialog
+        """Create a folder — its name and its emoji in one dialog."""
+        from .folder_dialog import prompt_folder
 
-        folder = self.window.browser.current_folder if self.window else "/"
-        name, ok = QInputDialog.getText(
-            self.window, i18n.tr("dialog.new_folder"),
-            i18n.tr("dialog.new_folder_prompt"),
+        folder = self._current_folder()
+        try:
+            groups = self.dispatch_ui("vault.emoji_palette", {}).get("groups", [])
+        except Exception:  # noqa: BLE001 - an empty palette still allows typing one
+            groups = []
+        result = prompt_folder(
+            self.window,
+            title=i18n.tr("dialog.new_folder"),
+            prompt=i18n.tr("dialog.new_folder_prompt"),
+            groups=groups,
         )
-        if not ok or not name.strip():
+        if result is None:
             return
-        path = self._api(folder.rstrip("/") + "/" + name.strip())
+        name, emoji = result
+        if not name:
+            return
+        path = self._api(folder.rstrip("/") + "/" + name)
         try:
             self.dispatch_ui("vault.mkdir", {"path": path})
+            if emoji:
+                self.dispatch_ui("vault.set_emoji", {"path": path, "emoji": emoji})
         except VaultError as exc:
             QMessageBox.warning(self.window, i18n.tr("app.title"), error_message(exc))
             return
@@ -2444,6 +2548,10 @@ class VaultApplication(QObject):
             self.unlock_screen.set_language(lang)
         if self.tray is not None:
             self.tray.retranslate()
+        if self.window is not None:
+            # Menus and the embedded page follow the language; the page's own selector calls back
+            # here too, so both directions stay in step.
+            self.window.retranslate()
 
     # ------------------------------------------------------------- secret flow
     def _on_secret_request(self, request: dict) -> str:
@@ -2593,8 +2701,8 @@ class VaultApplication(QObject):
             self.open_web()
 
     def _sync_editor_web(self) -> None:
-        """Tell the editor the effective web port and lock state."""
-        if self.window is None:
+        """Tell the classic editor the effective web port and lock state."""
+        if self.window is None or not hasattr(self.window, "editor"):
             return
         locked = self.session is None or bool(self.session.is_locked)
         self.window.editor.web_port = self.web.port if self.web is not None else None
@@ -2877,12 +2985,70 @@ class VaultApplication(QObject):
             pass
         return choice
 
+    def calendar_preference(self) -> str:
+        """Return ``jalali`` or ``gregorian`` for the dates in the UI."""
+        value = str(self.config.data.get("calendar") or "")
+        if value not in ("jalali", "gregorian"):
+            value = "jalali" if self.language == "fa" else "gregorian"
+        return value
+
+    def font_preference(self) -> str:
+        """Return the interface font family chosen in Settings ("" = the built-in stack)."""
+        return str(self.config.data.get("font") or "").strip()
+
+    def set_font(self, family: str) -> str:
+        """Apply an interface font and persist it in ``ui.json``.
+
+        The family is any font the device has; an empty value goes back to the bundled
+        Vazirmatn stack. Only the page's typography changes — the native dialogs keep the
+        platform font, which is what Qt draws them with.
+        """
+        choice = str(family or "").strip()
+        self.config.data["font"] = choice
+        try:
+            self.config.save()
+        except Exception:  # noqa: BLE001 - persistence is best effort
+            pass
+        window = self.window
+        setter = getattr(window, "set_font", None)
+        if callable(setter):
+            try:
+                setter(choice)
+            except Exception:  # noqa: BLE001 - cosmetic
+                pass
+        return choice
+
+    def set_calendar(self, mode: str) -> str:
+        """Switch the UI's calendar and persist it (the page reformats every date)."""
+        choice = mode if mode in ("jalali", "gregorian") else "gregorian"
+        self.config.data["calendar"] = choice
+        try:
+            self.config.save()
+        except Exception:  # noqa: BLE001 - persistence is best effort
+            pass
+        window = self.window
+        setter = getattr(window, "set_calendar", None)
+        if callable(setter):
+            try:
+                setter(choice)
+            except Exception:  # noqa: BLE001 - cosmetic
+                pass
+        return choice
+
     def tray_available(self) -> bool:
         """Return True when a system tray icon is active."""
         return bool(self.tray is not None and self.tray.available)
 
     def quit(self) -> None:
-        """Shut everything down and quit the application."""
+        """Shut everything down and quit the application (asking about unsaved text)."""
+        window = self.window
+        guard = getattr(window, "confirm_discard", None)
+        if callable(guard):
+            try:
+                if not guard():
+                    return
+            except Exception:  # noqa: BLE001 - the guard must not block quitting
+                pass
         self.shutdown()
         self.qapp.quit()
 
@@ -2909,6 +3075,12 @@ class VaultApplication(QObject):
             self.tray.hide()
         if self.window is not None:
             self.window.set_quitting(True)
+            teardown = getattr(self.window, "shutdown", None)
+            if callable(teardown):
+                try:
+                    teardown()
+                except Exception:  # noqa: BLE001 - teardown must never block quitting
+                    pass
         if self.session is not None:
             try:
                 self.session.close()

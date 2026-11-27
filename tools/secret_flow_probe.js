@@ -63,7 +63,7 @@ async (lines, log, until, sleep) => {
       const renamed = await until(() => rowFor("card-renamed.md"), "the renamed row", 40);
       log(!!renamed, "the rename landed in the listing");
       const badge = renamed ? renamed.querySelector(".badge") : null;
-      log(!!badge && badge.textContent.indexOf("🔑") >= 0, "the renamed entry kept its level (🔑)");
+      log(!!badge && badge.textContent.indexOf("🔒") >= 0, "the renamed entry kept its level (🔒)");
     }
   }
 

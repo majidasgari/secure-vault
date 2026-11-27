@@ -115,14 +115,27 @@ class WebAPI:
         throttle: LoginThrottle | None = None,
         i18n_dir: Path | str | None = None,
         browser: Any | None = None,
+        source: str = "web",
+        session_prefix: str = "web",
+        native_secret_levels: frozenset[str] | None = None,
     ) -> None:
-        """Bind the API to a :class:`~vault.api.service.Service` and its collaborators."""
+        """Bind the API to a :class:`~vault.api.service.Service` and its collaborators.
+
+        ``source``/``session_prefix`` name the transport in the access log: the standalone web
+        server keeps ``web``/``web-<n>``, while the desktop shell that hosts the same page
+        in-process passes ``shell`` so the audit trail does not claim a browser was involved.
+        ``native_secret_levels`` refuses those levels outright (the desktop shell shows them in
+        the native viewer, so their bytes must never enter the page).
+        """
         self.service = service
         self.auth = auth
         self.events = events
         self.throttle = throttle if throttle is not None else LoginThrottle()
         #: The browser-autofill bridge (``None`` = the autofill endpoints answer 503).
         self.browser = browser
+        self.source = str(source or "web")
+        self.session_prefix = str(session_prefix or self.source)
+        self.native_secret_levels = frozenset(native_secret_levels or ())
         self.i18n_dir = (
             Path(i18n_dir) if i18n_dir is not None else app_paths().i18n_dir
         )
@@ -137,10 +150,10 @@ class WebAPI:
         return self.service.session
 
     def session_id(self) -> str:
-        """Return the next ``web-<n>`` transport session id."""
+        """Return the next transport session id (``web-<n>`` by default)."""
         with self._counter_lock:
             self._counter += 1
-            return f"web-{self._counter}"
+            return f"{self.session_prefix}-{self._counter}"
 
     def browser_session_id(self) -> str:
         """Return the next ``brw-<n>`` transport session id (browser autofill calls)."""
@@ -159,7 +172,7 @@ class WebAPI:
         role: str = "ui",
         source: str | None = None,
     ) -> None:
-        """Append one access-log row with ``source="web"`` (never logs a secret).
+        """Append one access-log row with the transport source (never logs a secret).
 
         ``role``/``source`` are overridden for the browser-autofill traffic so the log names the
         add-on (``source="browser"``) instead of the web UI.
@@ -171,7 +184,7 @@ class WebAPI:
             outcome=outcome,
             code=code,
             session_id=self.browser_session_id() if role == "browser" else self.session_id(),
-            source=source or ("browser" if role == "browser" else "web"),
+            source=source or ("browser" if role == "browser" else self.source),
         )
         if reason:  # pragma: no cover - reason is folded into the code for the log
             LOG.debug("web deny for %s: %s", tool, reason)
@@ -250,6 +263,25 @@ class WebAPI:
         )
 
     # -------------------------------------------------------------------- /api/call
+    def _native_only(self, logical: str, level: str, *, tool: str = "read_file") -> Response:
+        """Refuse a secret level the desktop shell keeps out of the page (native viewer only)."""
+        self._log(tool, outcome="deny", target=logical, code="PERMISSION_DENIED")
+        return json_response(
+            200,
+            {
+                "ok": False,
+                "error": {
+                    "code": "PERMISSION_DENIED",
+                    "message": "native_only",
+                    "details": {
+                        "path": logical,
+                        "sensitivity": level,
+                        "native_only": True,
+                    },
+                },
+            },
+        )
+
     def handle_call(self, payload: Any) -> Response:
         """Dispatch one ``/api/call`` body and return the documented envelope."""
         if not isinstance(payload, dict):
@@ -264,6 +296,15 @@ class WebAPI:
             return _bad_request("method_not_allowed_via_call", method=method)
         if not self.session.is_locked:
             self.session.touch()
+        if method in ("vault.read_file", "vault.read_secret"):
+            approval = self._approval_required(params)
+            if approval is not None and approval[1] in self.native_secret_levels:
+                # The desktop shell renders this level in its native viewer: the bytes must not
+                # enter the page, and no approval can change that.
+                return self._native_only(
+                    *approval,
+                    tool="read_secret" if method.endswith("secret") else "read_file",
+                )
         if method == "vault.read_file":
             approval = self._approval_required(params)
             if approval is not None:
@@ -277,7 +318,7 @@ class WebAPI:
                 return self._requires_approval(*blocked, tool="read_secret")
         try:
             result = self.service.dispatch(
-                method, params, role="ui", session_id=self.session_id(), source="web"
+                method, params, role="ui", session_id=self.session_id(), source=self.source
             )
         except VaultError as exc:
             self.events.publish(
@@ -652,7 +693,7 @@ class WebAPI:
                     outcome="deny",
                     code="UNAUTHORIZED",
                     session_id=session_id,
-                    source="web",
+                    source=self.source,
                 )
                 self.events.publish(
                     "log",
@@ -684,7 +725,7 @@ class WebAPI:
             target=None,
             outcome="allow",
             session_id=session_id,
-            source="web",
+            source=self.source,
         )
         self.events.publish("unlock", {"locked": False})
         return json_response(200, {"ok": True, "locked": False})
@@ -701,7 +742,7 @@ class WebAPI:
             target=None,
             outcome="allow",
             session_id=session_id,
-            source="web",
+            source=self.source,
         )
         self.events.publish("lock", {"locked": True})
         return json_response(200, {"ok": True, "locked": True})
@@ -888,10 +929,10 @@ class WebAPI:
     def index(self) -> Response:
         """Return the folder tree, the tag list and the vault counts in one call."""
         tree = self.service.dispatch(
-            "vault.tree", {}, role="ui", session_id=self.session_id(), source="web"
+            "vault.tree", {}, role="ui", session_id=self.session_id(), source=self.source
         )
         tags = self.service.dispatch(
-            "vault.all_tags", {}, role="ui", session_id=self.session_id(), source="web"
+            "vault.all_tags", {}, role="ui", session_id=self.session_id(), source=self.source
         )
         return json_response(
             200,

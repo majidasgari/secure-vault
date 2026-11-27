@@ -58,7 +58,9 @@ CASES: list[tuple[str, str, dict, str, object]] = [
      _expect_value("sensitivity", "secret")),
     ("read_secret_mcp", "vault.read_file", {"path": "/notes/secret.md"}, "mcp",
      PermissionDenied),
-    ("read_lines_ui", "vault.read_lines", {"path": "/notes/a.md", "start": 1, "count": 1},
+    ("references_ui", "vault.references", {"path": "/notes/a.md"}, "ui",
+     _expect_keys("path", "count", "references")),
+    ("references_mcp", "vault.references", {"path": "/notes/a.md"}, "mcp", PermissionDenied),    ("read_lines_ui", "vault.read_lines", {"path": "/notes/a.md", "start": 1, "count": 1},
      "ui", _expect_keys("text", "total_lines")),
     ("write_lines_ui", "vault.write_lines",
      {"path": "/notes/a.md", "text": "gamma", "mode": "append"}, "ui",
@@ -157,6 +159,47 @@ class ServiceDispatchTest(unittest.TestCase):
                     self.service.dispatch("vault.sync_journal", {}, role=role, session_id="t")
         with self.assertRaises(PermissionDenied):
             self.service.dispatch("vault.sync_journal", {}, role="browser", session_id="t")
+
+    def test_delete_with_purge_orphans_only_removes_exclusive_attachments(self) -> None:
+        """A note delete carries the pictures no other note uses — and only those."""
+        self.session.mkdir("attachments")
+        self.session.write_file("attachments/one.png", b"png")
+        self.session.write_file("attachments/two.png", b"png")
+        self.session.write_file(
+            "notes/pic.md",
+            b"![a](vault:/attachments/one.png)\n![b](vault:/attachments/two.png)\n",
+        )
+        self.session.write_file("notes/other.md", b"![b](../attachments/two.png)\n")
+        self.service.dispatch(
+            "vault.file_ops",
+            {"op": "delete", "src": "/notes/pic.md", "purge_orphans": True},
+            role="ui",
+            session_id="t",
+        )
+        self.assertIsNone(self.session.index.get_file("attachments/one.png"))
+        self.assertIsNotNone(self.session.index.get_file("attachments/two.png"))
+
+    def test_delete_without_the_flag_keeps_both(self) -> None:
+        self.session.mkdir("attachments")
+        self.session.write_file("attachments/one.png", b"png")
+        self.session.write_file("notes/pic.md", b"![a](vault:/attachments/one.png)\n")
+        self.service.dispatch(
+            "vault.file_ops", {"op": "delete", "src": "/notes/pic.md"},
+            role="ui", session_id="t",
+        )
+        self.assertIsNotNone(self.session.index.get_file("attachments/one.png"))
+
+    def test_orphan_endpoints_are_ui_only(self) -> None:
+        self.session.mkdir("attachments")
+        self.session.write_file("attachments/lost.png", b"png")
+        listed = self.service.dispatch(
+            "vault.orphan_attachments", {}, role="ui", session_id="t"
+        )
+        self.assertEqual(listed["count"], 1)
+        with self.assertRaises(PermissionDenied):
+            self.service.dispatch("vault.purge_orphans", {}, role="mcp", session_id="t")
+        purged = self.service.dispatch("vault.purge_orphans", {}, role="ui", session_id="t")
+        self.assertEqual(purged["deleted"], 1)
 
     def test_dispatch_table(self) -> None:
         """Every documented method routes correctly (>30 cases)."""

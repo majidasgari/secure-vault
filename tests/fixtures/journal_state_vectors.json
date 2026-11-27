@@ -44,7 +44,7 @@
           "size": 4,
           "encrypted": 1,
           "sensitivity": "normal",
-          "mtime": 1792708463230,
+          "mtime": 1795784319032,
           "emoji": null,
           "rev": 2,
           "tags": []
@@ -265,6 +265,56 @@
       ],
       "conflicts": 0,
       "applied": 2
+    },
+    {
+      "name": "a_note_keeps_the_file_row",
+      "before": [
+        {
+          "logical_path": "a.md",
+          "blob_id": "blob-1",
+          "is_dir": 0,
+          "size": 4,
+          "encrypted": 1,
+          "sensitivity": "normal",
+          "mtime": 1,
+          "emoji": null,
+          "rev": 1,
+          "tags": []
+        }
+      ],
+      "ops": [
+        {
+          "op_id": "desktop-000010",
+          "client": "desktop",
+          "seq": 10,
+          "ts": 1010,
+          "kind": "note",
+          "path": "a.md",
+          "base_rev": 1,
+          "rev": 2,
+          "payload": {
+            "scope": "file",
+            "id": "9da16e849fa5f651222c96f302b32ed9",
+            "enc": "U1ZMVAEBAABlOsRCZEaHQ1WcvRtMWf2qjoUcW9hvHPX1IsgUlSh/lcPht+Fv1SoW2o5aUGOaa0xfn1KkgZoyklUo"
+          }
+        }
+      ],
+      "after": [
+        {
+          "logical_path": "a.md",
+          "blob_id": "blob-1",
+          "is_dir": 0,
+          "size": 4,
+          "encrypted": 1,
+          "sensitivity": "normal",
+          "mtime": 1,
+          "emoji": null,
+          "rev": 2,
+          "tags": []
+        }
+      ],
+      "conflicts": 0,
+      "applied": 1
     },
     {
       "name": "delete_is_a_noop_when_already_gone",

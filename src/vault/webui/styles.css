@@ -39,7 +39,9 @@ html, body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font-family: "Vazirmatn", system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+  /*: The settings dialog can pick any font the device has; `--font-ui` is set by the shell
+     (or by a `localStorage` choice in a browser). The bundled Vazirmatn stays the fallback. */
+  font-family: var(--font-ui, "Vazirmatn", system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif);
   font-size: 16px;
   line-height: 1.8;
 }
@@ -109,14 +111,36 @@ input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
 #status-text { font-size: 0.85rem; white-space: nowrap; }
 .header-actions { display: flex; align-items: center; gap: 6px; }
 .app-header .lang-switch { margin-top: 0; }
-.app-header button { min-height: 34px; padding: 4px 12px; }
-.app-header .icon-btn { padding: 4px 10px; }
+/* Every header control is one height: buttons, selects, the search input and its button. Before
+   this, each control took the height of its own font/padding and the row looked ragged. */
+.app-header button,
+.app-header select,
+.app-header .global-search input,
+.app-header .global-search .kind-select {
+  height: 36px;
+  min-height: 36px;
+  box-sizing: border-box;
+  line-height: 1;
+  padding-block: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.app-header select, .app-header .global-search input { padding-inline: 10px; }
+.app-header button { padding-inline: 14px; }
+.app-header .icon-btn { padding-inline: 11px; }
 
 .layout {
   display: grid;
-  grid-template-columns: var(--sidebar) minmax(0, 1fr);
+  grid-template-columns: var(--sidebar) minmax(0, 1fr) var(--preview-width, clamp(280px, 24vw, 400px));
   gap: 1px; background: var(--border); flex: 1 1 auto; min-height: 0;
 }
+/* The preview column exists only while the sidebar is shown for a list view. Zeroing the track
+   (rather than rewriting the template) keeps the mobile `1fr` rule winning. */
+.layout.preview-collapsed,
+.layout.preview-off { --preview-width: 0px; }
+.layout.preview-collapsed #panel-right,
+.layout.preview-off #panel-right { display: none; }
 #app-view { display: flex; flex-direction: column; height: 100dvh; }
 #login-view { display: flex; flex-direction: column; }
 .panel { background: var(--bg); overflow: auto; padding: 10px; min-width: 0; }
@@ -126,10 +150,26 @@ input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
 .panel-head input, .search-bar input { flex: 1; min-width: 100px; }
 
 .breadcrumbs {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 2px;
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 2px;
   color: var(--muted); font-size: 0.86rem; padding: 2px 0;
+  /* One line, scrollable sideways; the scrollbar stays out of sight (the wheel still scrolls). */
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -ms-overflow-style: none;
+  /*: A flex item in the scrolling view must not be squeezed to a sliver when content overflows. */
+  flex: 0 0 auto;
 }
+.breadcrumbs::-webkit-scrollbar { display: none; }
+/* The breadcrumb never scrolls away: it sticks to the top of the pane and covers what goes under
+   it (the page background, not a transparent layer). */
+#view-folder > .breadcrumbs,
+#view-tag > .breadcrumbs,
+#view-search > .breadcrumbs {
+  position: sticky; top: 0; z-index: 8;
+  background: var(--bg); padding: 6px 2px 6px; margin: 0 0 4px;
+}
+/* The note's head carries the same bar (and the actions button): it stays put as well. */
+.note-head { position: sticky; top: 0; z-index: 8; background: var(--bg); }
 .breadcrumbs .crumb {
+  flex: 0 0 auto; white-space: nowrap;
   min-height: 28px; padding: 2px 10px; border-radius: 999px;
   background: transparent; border: 1px solid transparent;
   font-size: 0.86rem; color: inherit; cursor: pointer;
@@ -145,13 +185,39 @@ input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
 /* ---------------------------------------------------------------- tree */
 .tree, .file-list, .results, .notebook-list, .notes-list { list-style: none; margin: 0; padding: 0; }
 .tree-children { list-style: none; margin: 0; padding-inline-start: 18px; }
+/* The open note inside its folder: the tree shows the whole path, not just the folder. */
+.tree-file { padding-inline-start: 24px; }
+.tree-file .tree-name { font-weight: 600; }
+.tree-file.current { background: var(--note); }
+.tree-row.tree-file .row-emoji { font-size: 0.95em; }
 .tree-node { list-style: none; }
 .tree-row, .file-list li, .results li, .notebook, .note-row {
   display: flex; align-items: center; gap: 8px; padding: 6px 8px;
-  border-radius: 8px; cursor: pointer; min-height: var(--tap);
+  border-radius: 0; cursor: pointer; min-height: var(--tap);
+  /*: Rows are click targets, not text: a double click must not paint a text selection. */
+  user-select: none; -webkit-user-select: none;
 }
+.notebook {
+  display: grid; grid-template-columns: 34px 1.1em minmax(0, 1fr) 5ch auto;
+  column-gap: 10px; align-items: center;
+}
+/* A title is aligned by its own text: an English note/folder name starts at the left of its
+   column, a Persian one at the right — in the same RTL list. (The row's own `text-align: start`
+   is inherited as the resolved `right`, so the cell must say it explicitly.) */
+.row-title[dir="ltr"] { direction: ltr; text-align: left; }
+.row-title[dir="rtl"] { direction: rtl; text-align: right; }
+.notebook .row-emoji { grid-column: 1; text-align: center; }
+.notebook .notebook-name { grid-column: 3; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notebook .tree-count { grid-column: 4; margin: 0; text-align: end; }
+.notebook .row-actions { grid-column: 5; }
+
 .tree-row:hover, .file-list li:hover, .results li:hover, .notebook:hover, .note-row:hover { background: var(--panel2); }
-.tree-row.selected, .file-list li.selected { background: var(--panel2); outline: 1px solid var(--accent); }
+/* Selection is a colour, not a box: no ring and no rounded corner (the ring was clipped by the
+   panel edge and read as a broken frame). The chosen row is just a shade off the rest. */
+.tree-row.selected, .file-list li.selected,
+.notes-list li.selected, .results li.selected {
+  background: var(--note);
+}
 .caret { color: var(--muted); width: 14px; }
 .tree-name, .note-row span, .notebook span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-count {
@@ -338,6 +404,97 @@ input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
 
 .binary-preview { max-width: 100%; height: auto; border-radius: 6px; }
 
+/* --------------------------------------------------------------- preview */
+/* The third column: a live preview of the row the arrow keys are on. It scrolls on its own so
+   the list stays where it is while the note moves. */
+.panel-right { background: var(--panel); border-inline-start: 1px solid var(--border); overflow: hidden; }
+.preview-head { flex: 0 0 auto; }
+.preview-title { font-weight: 600; }
+.preview-content { flex: 1 1 auto; overflow: auto; min-height: 0; padding-inline-end: 4px; }
+.preview-content h2 { font-size: 1.15rem; line-height: 1.4; margin: 2px 0 6px; word-break: break-word; }
+.preview-content .meta-line { font-size: 0.78rem; }
+.preview-content .preview { margin: 0; }
+.preview-content .preview > :first-child { margin-top: 0; }
+/* Drag the edge to change the preview's width (remembered; double click resets it). */
+.panel-right { position: relative; }
+.preview-resizer {
+  position: absolute; inset-inline-start: -3px; top: 0; bottom: 0; width: 7px;
+  cursor: col-resize; z-index: 5; background: transparent;
+}
+.preview-resizer:hover, .preview-resizer:focus-visible, .preview-resizer.dragging {
+  background: var(--accent); opacity: 0.45;
+}
+body.resizing, body.resizing * { cursor: col-resize !important; user-select: none !important; }
+/* In the note view the sidebar shows the table of contents (the note's body is in the centre)
+   and, under the divider, the file note. */
+#panel-right.note-only #preview-content { display: none; }
+#panel-right.note-only #toc-pane { display: flex; flex: 1 1 auto; min-height: 0; overflow: auto; }
+/* The contents: a collapsible tree, expanded by default. */
+.toc-pane { display: flex; flex-direction: column; min-height: 0; }
+.toc-list { list-style: none; margin: 0; padding: 0; overflow: auto; }
+.toc-list ul { list-style: none; margin: 0; padding-inline-start: 14px; }
+.toc-row { display: flex; align-items: center; gap: 4px; min-height: 28px; }
+.toc-caret {
+  width: 18px; flex: 0 0 18px; padding: 0; min-height: 22px; background: transparent;
+  border: none; color: var(--muted); cursor: pointer; font-size: 0.8rem;
+}
+.toc-link {
+  flex: 1 1 auto; min-width: 0; text-align: start; padding: 2px 4px; min-height: 24px;
+  background: transparent; border: none; cursor: pointer; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.toc-link:hover { color: var(--accent); }
+.toc-l1 .toc-link { font-weight: 600; }
+/* The sidebar's bottom pane: the folder/file note, sized by dragging the divider above it. */
+.panel-note {
+  flex: 0 0 var(--note-height, 190px); min-height: 84px; max-height: 60vh;
+  display: flex; flex-direction: column; gap: 6px;
+  border-top: 1px solid var(--border); padding-top: 8px;
+}
+.panel-note .note-input { flex: 1 1 auto; min-height: 56px; resize: none; }
+/* The same visual editor the notes use, sized to the pane. */
+.note-visual { flex: 1 1 auto; min-height: 56px; overflow: auto; }
+.note-visual .milkdown { min-height: 48px; }
+/* Crepe's theme pads the page for a full-width editor (60px/120px); in the narrow pane that
+   leaves a 50px column where every word breaks. The note pane gets a compact padding. */
+.note-visual .ProseMirror { padding: 10px 12px !important; }
+.panel-note .note-label { margin: 0; }
+.note-splitter { flex: 0 0 8px; cursor: row-resize; margin: -4px 0; }
+.note-splitter:hover, .note-splitter:focus-visible, .note-splitter.dragging {
+  background: var(--accent); opacity: 0.35; border-radius: 2px;
+}
+body.resizing-rows, body.resizing-rows * { cursor: row-resize !important; user-select: none !important; }
+/* Multi-selection: a bar above the list, and the chosen rows marked. */
+.multi-bar {
+  display: flex; align-items: center; gap: 8px; padding: 8px 10px; margin: 0 0 8px;
+  background: var(--panel2); border: 1px solid var(--border); border-radius: 10px;
+}
+.multi-bar .multi-label { font-size: 0.9rem; }
+.multi-bar button { min-height: 32px; }
+.note-row.multi-selected, .results li.multi-selected, .notes-list li.multi-selected {
+  background: var(--panel2);
+}
+.preview-hint { color: var(--muted); font-size: 0.9rem; }
+.preview-image { display: block; max-width: 100%; height: auto; border-radius: 8px; }
+.preview-locked { color: var(--muted); display: flex; gap: 8px; align-items: flex-start; }
+/* "Used in": the notes that point at this file, each a jump target. */
+.preview-refs { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+.preview-refs-title { font-size: 0.85rem; color: var(--muted); margin: 0 0 6px; font-weight: 600; }
+.preview-refs-list { display: flex; flex-direction: column; gap: 4px; }
+.preview-ref {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: start;
+  padding: 7px 9px; min-height: var(--tap); border-radius: 8px; cursor: pointer;
+  background: var(--panel2); border: 1px solid var(--border); color: inherit; font: inherit;
+}
+.preview-ref:hover, .preview-ref:focus-visible { border-color: var(--accent); }
+.preview-ref .preview-ref-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-ref .preview-ref-open { flex: 0 0 auto; opacity: 0.75; }
+/* The list can take focus (Tab) for the arrow keys, but it draws no frame of its own — not even
+   the platform's focus ring (Chromium paints the system accent, which showed up orange). */
+.notes-list:focus, .notes-list:focus-visible,
+.results:focus, .results:focus-visible,
+.tree:focus, .tree:focus-visible { outline: none !important; box-shadow: none !important; }
+
 /* Inline media inside a note (images, players, file cards) */
 .preview img, .binary-preview { max-width: 100%; height: auto; border-radius: 6px; margin: 6px 0; }
 .preview audio, .preview video { max-width: 100%; margin: 8px 0; display: block; }
@@ -381,7 +538,34 @@ input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
 .sidebar-actions button {
   flex: 1 1 0; min-height: 36px; font-size: 0.88rem; padding: 4px 8px;
 }
-.panel-left { gap: 10px; }
+.panel-left { gap: 8px; }
+/* One of two panes: the folder tree or every tag (they never share the width). */
+.sidebar-tabs { display: flex; gap: 4px; flex: 0 0 auto; border-bottom: 1px solid var(--border); }
+.sidebar-tab {
+  flex: 1 1 0; min-height: 34px; background: transparent; border: none; border-radius: 0;
+  border-bottom: 2px solid transparent; color: var(--muted); font-weight: 600; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+}
+.sidebar-tab:hover { color: var(--text); }
+.sidebar-tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.tab-count {
+  font-size: 0.72rem; background: var(--panel2); border: 1px solid var(--border);
+  border-radius: 999px; padding: 0 7px; color: var(--muted);
+}
+.sidebar-pane { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.sidebar-pane .tree { flex: 1 1 auto; overflow: auto; min-height: 0; }
+.tag-search { min-height: 34px; }
+/* Counts line up in their own column, opposite the label, digits tabular. */
+.tag-list { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-height: 0; overflow: auto; }
+.tag-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 5ch; gap: 8px; align-items: center;
+  padding: 7px 8px; min-height: var(--tap); cursor: pointer;
+}
+.tag-row:hover { background: var(--panel2); }
+.tag-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-count {
+  text-align: end; color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums;
+}
 /* The bottom row of the left panel: the learning cards, and a sync button you can find by eye. */
 .panel-foot {
   display: flex; align-items: stretch; gap: 6px;
@@ -400,6 +584,54 @@ input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
   border-radius: 999px; padding: 0 8px; font-size: 0.75rem; line-height: 1.6;
 }
 .panel-left .panel-head { gap: 6px; }
+/* Only the refresh button is left in this row: keep it at the far end. */
+.panel-head-end { justify-content: flex-end; }
+/* The pin toggle at the end of the tab row: pinned = a column, unpinned = an overlay. It is a
+   small monochrome glyph, not an emoji button. */
+.sidebar-pin {
+  flex: 0 0 auto; width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; align-self: center;
+  background: transparent; border: 1px solid transparent; border-radius: 6px;
+  color: var(--muted); cursor: pointer;
+}
+.sidebar-pin svg { width: 16px; height: 16px; display: block; }
+.sidebar-pin:hover { color: var(--text); border-color: var(--border); background: var(--panel2); }
+.sidebar-pin.active { color: var(--accent); }
+/* The floating sidebar is out of flow: the grid keeps two tracks (centre + preview). A third
+   0-width track shifted the centre into it and handed the whole window to the preview. */
+.layout.sidebar-unpinned { grid-template-columns: minmax(0, 1fr) var(--preview-width, clamp(280px, 24vw, 400px)); }
+.layout.sidebar-unpinned #panel-left {
+  position: fixed; top: 0; bottom: 0; inset-inline-start: 0; width: var(--sidebar, 320px);
+  z-index: 46; padding: 12px; box-shadow: 0 0 0 1px var(--border), 0 18px 40px rgba(0, 0, 0, 0.3);
+  transform: translateX(-105%); transition: transform 0.18s ease;
+}
+[dir="rtl"] .layout.sidebar-unpinned #panel-left { transform: translateX(105%); }
+.layout.sidebar-unpinned #panel-left.open { transform: translateX(0); }
+body.sidebar-unpinned .app-header .mobile-only { display: inline-flex; }
+/* On a phone the sidebar is a drawer anyway: no pinning there. */
+@media (max-width: 860px) {
+  .layout.sidebar-unpinned { grid-template-columns: 1fr; }
+  #btn-pin-sidebar { display: none; }
+}
+/* The preview's own pin, the sidebar's model applied to the third column: unpinned it floats
+   over the centre (the grid drops its track, so the page gets the width) and a click outside
+   puts it away. Wide windows only — the column does not exist below 1100px. */
+@media (min-width: 1101px) {
+  .layout.preview-unpinned { grid-template-columns: var(--sidebar) minmax(0, 1fr); }
+  .layout.sidebar-unpinned.preview-unpinned { grid-template-columns: minmax(0, 1fr); }
+  .layout.preview-unpinned #panel-right {
+    position: fixed; top: 0; bottom: 0; inset-inline-end: 0; z-index: 36;
+    width: var(--preview-width, clamp(280px, 24vw, 400px));
+    background: var(--panel);
+    box-shadow: 0 0 0 1px var(--border), 0 18px 40px rgba(0, 0, 0, 0.3);
+  }
+  /* A floating panel has no divider to drag: its width is the saved width. */
+  .layout.preview-unpinned #preview-resizer { display: none; }
+}
+@media (max-width: 1100px) {
+  #btn-pin-preview { display: none; }
+}
+.preview-pin.active { color: var(--accent); }
 .panel-left .tree { flex: 1 1 auto; overflow: auto; min-height: 0; }
 .panel-left .tags {
   border-top: 1px solid var(--border); padding-top: 8px;
@@ -429,8 +661,16 @@ input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
 }
 .tree-row { gap: 6px; }
 .tree-count {
-  margin-inline-start: 6px; background: transparent; border: 1px solid var(--border);
+  background: transparent; border: 1px solid var(--border);
   color: var(--muted); font-size: 0.72rem; padding: 0 6px; opacity: 0.9;
+}
+/* The counts are a column of their own: the name takes the slack and the count keeps a fixed
+   track at the row's end, so a long name and a short one still show their numbers under each
+   other (before, each count sat right after its own name and the column wandered). */
+.tree-row .tree-name { flex: 1 1 auto; min-width: 0; }
+.tree-row .tree-count {
+  flex: 0 0 auto; min-width: 3.4ch; margin-inline-start: 0; text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 .panel-left .tags { padding-top: 10px; margin-top: 4px; }
 .chip { padding: 3px 12px; }
@@ -444,6 +684,46 @@ input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
 .editor-toolbar { gap: 8px; }
 .statusbar { gap: 14px; }
 
+/* The header's back button is the browser's own history, with an arrow that follows the layout. */
+.back-button svg { width: 18px; height: 18px; display: block; }
+[dir="rtl"] .back-button svg { transform: scaleX(-1); }
+/* The learning card reader: the whole note in a dialog, sized for reading. */
+.learn-reader { max-height: 62vh; overflow: auto; padding: 2px 4px; }
+.learn-reader .reader-meta { margin: 0 0 8px; }
+/* Editing happens where the note is: the note's parts step aside and the editor fills the same
+   centre pane, with the sidebar (contents/preview) still beside it. */
+#view-note.editing { overflow: hidden; }
+.note-editor-pane { max-width: 100%; margin: 0; }
+#view-note.editing .note-editor-pane { flex: 1 1 auto; min-height: 0; }
+#view-note.editing .note-editor-pane .edit-split { flex: 1 1 auto; min-height: 0; }
+/* A passage turned into a card: the text is the card, the note is its address. */
+.excerpt-list { display: flex; flex-direction: column; gap: 8px; }
+/* One column per card: the text, then its source, then the actions (the generic list row is a
+   flex row, which wrapped the buttons sideways and read as a broken card). */
+#learn-excerpts li.excerpt-card {
+  display: block; cursor: pointer; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--panel);
+}
+.excerpt-text {
+  margin: 0; font-size: 0.95rem; line-height: 1.9; white-space: pre-wrap;
+  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+}
+.excerpt-source { margin: 6px 0 0; font-size: 0.8rem; color: var(--muted); }
+.excerpt-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.excerpt-actions button { min-height: 30px; padding: 4px 10px; font-size: 0.85rem; }
+/* The action that follows a text selection in a note. */
+.selection-action {
+  position: fixed; z-index: 55; display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px; min-height: 34px; border-radius: 999px;
+  background: var(--accent); border: 1px solid var(--accent); color: #fff;
+  font-size: 0.85rem; box-shadow: 0 8px 22px rgba(0, 0, 0, 0.25); cursor: pointer;
+}
+/* A picture in a note is also a file: the cursor says it opens, and the modal shows it big. */
+img.image-zoom { cursor: zoom-in; }
+.image-modal {
+  display: block; max-width: 100%; max-height: 68vh; margin: 0 auto;
+  object-fit: contain; border-radius: 8px; background: var(--panel2);
+}
 /* --------------------------------------------------------- breadcrumb affordance */
 .breadcrumbs .crumb:disabled { opacity: 1; }          /* the global :disabled rule washed it out */
 .breadcrumbs .crumb.current {
@@ -480,6 +760,14 @@ input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
 .mobile-backdrop {
   position: fixed; inset: 0; z-index: 35; background: rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(1px);
+}
+
+/* A narrow window has no room for three columns: the preview is a wide-screen convenience,
+   and the header toggle is hidden with it (nothing to toggle). */
+@media (max-width: 1100px) {
+  .layout { grid-template-columns: var(--sidebar) minmax(0, 1fr); }
+  #panel-right { display: none; }
+  #btn-preview { display: none; }
 }
 
 @media (max-width: 860px) {
@@ -605,15 +893,50 @@ input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
 #view-edit #editor { height: 100%; min-height: 0; resize: none; }
 #view-edit .visual-editor { height: 100%; min-height: 0; }
 #view-edit #preview { max-height: none; height: 100%; }
-#view-note, #view-folder, #view-search, #view-tag { flex: 1 1 auto; min-height: 0; }
+/* The centre pane itself does not scroll: each view does, so its sticky bar (the breadcrumb,
+   the note head) can pin to the top of that view instead of scrolling away with the content. */
+#panel-center { overflow: hidden; }
+#view-welcome, #view-recents, #view-folder, #view-note, #view-search, #view-tag,
+#view-learn { flex: 1 1 auto; min-height: 0; overflow: auto; }
+/* The editor splits its own panes; it must keep the fixed height. */
+#view-edit { flex: 1 1 auto; min-height: 0; overflow: hidden; }
 
 /* edit actions live above the note as well as under it */
 .note-head {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 0 0 auto;
   padding-bottom: 6px; margin-bottom: 2px; border-bottom: 1px solid var(--border);
 }
 .note-head .breadcrumbs { flex: 1 1 auto; border-bottom: none; padding-bottom: 0; margin: 0; }
-.note-head .note-actions { flex: 0 0 auto; margin: 0; }
+.note-head .note-actions { flex: 0 0 auto; position: relative; margin: 0; }
+.note-menu-btn {
+  width: 34px; height: 32px; min-width: 34px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.note-menu-btn svg { width: 18px; height: 18px; display: block; }
+/* Every action of a note lives behind this one button: a menu, not a wrapping row of buttons. */
+.note-menu {
+  position: absolute; top: calc(100% + 6px); inset-inline-end: 0; z-index: 60;
+  min-width: 220px; padding: 6px; display: flex; flex-direction: column; gap: 4px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.28);
+}
+.note-menu[hidden] { display: none; }
+.note-menu button, .note-menu select {
+  width: 100%; text-align: start; justify-content: flex-start; min-height: 34px;
+  /*: Menu entries are rows, not buttons: no card of their own until hovered. */
+  background: transparent; border-color: transparent;
+}
+.note-menu button { display: flex; align-items: center; gap: 8px; }
+/*: Every entry is the same weight, the "primary" edit included: white-on-white was unreadable. */
+.note-menu button.primary { background: transparent; color: var(--text); border-color: transparent; }
+.note-menu button.primary:hover { background: var(--panel2); }
+.note-menu button:hover { background: var(--panel2); border-color: transparent; }
+.menu-icon {
+  width: 20px; flex: 0 0 20px; text-align: center; font-size: 0.95rem; line-height: 1;
+  opacity: 0.9;
+}
+.note-menu button.danger { color: var(--danger); }
+.note-menu select { padding-inline: 8px; }
 .note-head button { min-height: 32px; padding: 4px 12px; font-size: 0.86rem; }
 @media (max-width: 860px) {
   .note-head { align-items: stretch; }
@@ -621,13 +944,67 @@ input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
   .note-head .note-actions button { flex: 1 1 auto; min-height: 40px; }
 }
 
-/* rows that open something: pointer cursor + hover, in every list */
-/* A thumbnail of the picture under the pointer: attachment names are hashes. */
-#image-preview {
-  position: fixed; z-index: 60; max-height: 240px;
-  border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35); pointer-events: none;
+/* --------------------------------------------------------------- menus */
+/* The app menu (header) and the "new" menu (bottom of the tree): plain dropdowns, no dialogs. */
+.app-menu {
+  position: fixed; z-index: 70; min-width: 220px; max-height: min(70vh, 560px); overflow: auto;
+  padding: 6px; display: flex; flex-direction: column; gap: 6px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.3);
 }
+.app-menu-group { display: flex; flex-direction: column; gap: 2px; }
+.app-menu-group + .app-menu-group { border-top: 1px solid var(--border); padding-top: 6px; }
+.app-menu button, .new-menu button {
+  width: 100%; text-align: start; justify-content: flex-start; min-height: 34px; border-color: transparent;
+  background: transparent;
+}
+.app-menu button:hover, .new-menu button:hover { background: var(--panel2); border-color: var(--border); }
+.app-menu button.danger { color: var(--danger); }
+.new-bar { position: relative; flex: 0 0 auto; }
+.new-open { width: 100%; min-height: 36px; }
+.new-menu {
+  position: absolute; z-index: 70; inset-inline-start: 0; bottom: calc(100% + 6px);
+  min-width: 100%; padding: 6px; display: flex; flex-direction: column; gap: 2px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.3);
+}
+.side-search { display: flex; flex-direction: column; gap: 8px; }
+.side-search .kind-select { width: 100%; min-height: 34px; }
+.side-search input { width: 100%; min-height: 36px; }
+.side-search button { width: 100%; min-height: 36px; }
+/* Recents: the same rows as a folder list, with the folder under the title. */
+#view-recents h1 { margin: 4px 2px 12px; font-size: 1.25rem; }
+#recents-list .recent-path { font-size: 0.78rem; color: var(--muted); }
+#recents-list .col-name { font-weight: 500; }
+/* Spotlight (Ctrl+K): a small modal search over the whole vault. */
+.spotlight {
+  position: fixed; inset: 0; z-index: 80; display: flex; align-items: flex-start;
+  justify-content: center; padding: 12vh 16px 16px; background: rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(2px);
+}
+.spotlight[hidden] { display: none; }
+.spotlight-box {
+  width: min(620px, 100%); background: var(--panel); border: 1px solid var(--border);
+  border-radius: 14px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35); padding: 10px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.spotlight-box input { width: 100%; min-height: 44px; font-size: 1.02rem; }
+.spotlight-results { list-style: none; margin: 0; padding: 0; max-height: 46vh; overflow: auto; }
+.spotlight-results li {
+  display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 8px;
+  cursor: pointer; min-height: 40px; justify-content: center;
+}
+.spotlight-results li.active, .spotlight-results li:hover { background: var(--panel2); }
+.spotlight-results .spotlight-name { font-weight: 600; }
+.spotlight-results .spotlight-path { font-size: 0.76rem; color: var(--muted); }
+.spotlight-hint { margin: 0; text-align: center; }
+/* Dragging across the list selects rows; the browser's own text selection stays out of it. */
+body.selecting, body.selecting * { user-select: none !important; }
+/* Keyboard focus stays visible on real controls without boxing the lists. */
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible,
+textarea:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
+
+/* rows that open something: pointer cursor + hover, in every list */
 .notes-list li, #tag-results li, .results li { cursor: pointer; }
 .notes-list li:not(.note-row), #tag-results li { display: flex; align-items: center; gap: 8px; }
 .notes-list li:hover, #tag-results li:hover { background: var(--panel2); }
@@ -671,22 +1048,28 @@ button.primary.danger { background: var(--panel2); }
    length of a name. The emoji and the level badge get their own narrow tracks (empty when absent)
    so a row without a label still starts its name at the same place as the others. */
 .file-row {
-  display: grid; align-items: center; column-gap: 10px;
-  grid-template-columns: 1.2em 1.1em minmax(0, 1fr) 16ch minmax(0, 42ch) auto;
+  display: grid; align-items: center; column-gap: 10px; row-gap: 2px;
+  /* No column for the file note: it is a second line under the name (see .col-note). A dedicated
+     42ch track was taking its width even when empty and squeezed the title to 0px. */
+  grid-template-columns: 34px 1.1em minmax(0, 1fr) 16ch auto;
 }
 .file-row > span { min-width: 0; }
-.file-row .row-emoji { grid-column: 1; }
+.file-row .row-emoji { grid-column: 1; text-align: center; }
 .file-row .badge { grid-column: 2; }
 .file-row .col-name { grid-column: 3; }
 .file-row .col-date {
   grid-column: 4; margin: 0; font-variant-numeric: tabular-nums; direction: ltr; text-align: start;
 }
-.file-row .col-note { grid-column: 5; margin: 0; }
-.file-row .row-actions { grid-column: 6; margin-inline-start: 0; }
-/* Narrow screens: the file note drops to a second line under the row and the date keeps its track. */
+.file-row .col-note { grid-column: 3 / -1; grid-row: 2; margin: 0; font-size: 0.8rem; }
+.file-row .row-actions { grid-column: 5; margin-inline-start: 0; }
+
+/* A small picture in the row: attachments are hash-named, so the thumbnail is the only clue. */
+.file-row .row-thumb { grid-column: 1; width: 34px; height: 26px; border-radius: 4px; overflow: hidden; background: var(--panel2); }
+.file-row .row-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* Narrow screens: the file note keeps its second line and the date its track. */
 @media (max-width: 860px) {
-  .file-row { grid-template-columns: 1.2em 1.1em minmax(0, 1fr) 16ch auto; row-gap: 2px; }
-  .file-row .col-note { grid-column: 3 / -1; grid-row: 2; max-width: none; }
+  .file-row { grid-template-columns: 34px 1.1em minmax(0, 1fr) 16ch auto; }
+  .file-row .col-note { grid-column: 3 / -1; grid-row: 2; }
   .file-row .row-actions { grid-column: 5; }
 }
 
@@ -748,7 +1131,7 @@ button.primary.danger { background: var(--panel2); }
      source link, modals or the other view panes. */
   .app-header, .statusbar, .panel-left, .stale-banner, .sync-progress, #mobile-backdrop,
   .note-actions, .format-toolbar, .editor-toolbar, .note-label, .note-input, #note-crumbs,
-  #note-tags,
+  #note-tags, #panel-right,
   #note-source, #modal-root, #toast-root, #busy-overlay, .row-action, .code-head,
   .view-pane:not(#view-note), #login-view { display: none !important; }
   #view-note { display: block !important; }

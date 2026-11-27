@@ -805,6 +805,257 @@ class SecretRequestRoutingTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 is not installed")
+class FolderDialogTest(unittest.TestCase):
+    """A folder is created and renamed with its emoji in the same dialog."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from vault.ui import i18n
+
+        cls.app = QApplication.instance() or QApplication(["sv-folder-dialog"])
+        i18n.set_language("fa")
+
+    def test_name_and_emoji_come_back_together(self) -> None:
+        from vault.ui import folder_dialog
+
+        dialog = folder_dialog.FolderDialog(
+            None, title="پوشهٔ جدید", prompt="نام پوشه", name="کارها", emoji="🏠"
+        )
+        try:
+            self.assertEqual(dialog.values(), ("کارها", "🏠"))
+            dialog.emoji_edit.setText("")
+            self.assertEqual(dialog.values(), ("کارها", None))
+            dialog.name_edit.setText("   ")
+            ok = dialog.buttons.button(folder_dialog.QDialogButtonBox.StandardButton.Ok)
+            self.assertFalse(ok.isEnabled())
+        finally:
+            dialog.close()
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 is not installed")
+class CardDialogTest(unittest.TestCase):
+    """The new-card form shows the card it is describing, and any bank can be typed in."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from vault.ui import i18n
+
+        cls.app = QApplication.instance() or QApplication(["sv-card-dialog"])
+        i18n.set_language("fa")
+
+    def test_the_preview_follows_the_form(self) -> None:
+        from vault.ui import card_dialog
+
+        dialog = card_dialog.CardDialog(None)
+        try:
+            dialog.bank_combo.setCurrentText("بانک ملی ایران")
+            dialog.edits["number"].setText("6037991234567890")
+            dialog.edits["holder"].setText("محمد آزمون")
+            preview = dialog.preview
+            self.assertEqual(preview.bank_name, "بانک ملی ایران")
+            self.assertEqual(preview.color, "#b3122f")
+            self.assertTrue(preview.number.startswith("6037"))
+            self.assertTrue(preview.number.endswith("7890"))
+            self.assertEqual(preview.holder, "محمد آزمون")
+        finally:
+            dialog.close()
+
+    def test_a_bank_outside_the_list_is_allowed(self) -> None:
+        from vault.ui import card_dialog
+
+        dialog = card_dialog.CardDialog(None)
+        try:
+            names = [dialog.bank_combo.itemText(i) for i in range(dialog.bank_combo.count())]
+            self.assertIn("بانک ملت", names)
+            dialog.bank_combo.setCurrentText("بانک نمونهٔ من")
+            dialog.edits["number"].setText("6037991234567890")
+            self.assertEqual(dialog.values()["bank"], "بانک نمونهٔ من")
+            self.assertEqual(dialog.preview.bank_name, "بانک نمونهٔ من")
+        finally:
+            dialog.close()
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 is not installed")
+class CredentialViewTest(unittest.TestCase):
+    """The native viewer reads a credential as a form, and a card as a card."""
+
+    BODY = (
+        "# GitHub\n\nسایت: github.com\n\n"
+        "نام کاربری: demo\nگذرواژه: demo-pass\n\n## یادداشت\n"
+        "این حساب فقط برای کار است.\n"
+    )
+    CARD = (
+        "# کارت ملی\n\nبانک: بانک ملی ایران\nشماره کارت: 6037991234567890\n"
+        "تاریخ انقضا: 1407/09\nCVV2: 1234\nصاحب حساب: محمد آزمون\n"
+    )
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from vault.ui import i18n
+
+        cls.app = QApplication.instance() or QApplication(["sv-credential-view"])
+        i18n.set_language("fa")
+
+    def test_fields_are_shown_in_a_form(self) -> None:
+        from vault.ui import viewer
+
+        dialog = viewer.SecretViewer(None, "/رمزها/گیت‌هاب/github.com.md", self.BODY)
+        try:
+            values = {label.text(): label.text() for label, _v, _s in dialog._field_values}
+            shown = [label.text() for label, _v, _s in dialog._field_values]
+            self.assertIn("demo", shown)
+            #: A password is masked until the eye is pressed; the raw value stays in the row.
+            self.assertIn("demo-pass", [raw for _l, raw, secret in dialog._field_values if secret])
+            self.assertNotIn("demo-pass", shown)
+            #: The free text under `##` is its own tab (read-only), not mixed into the fields.
+            self.assertEqual(dialog.tabs.count(), 2)
+            self.assertIn("فقط برای کار", dialog.notes_label.text())
+        finally:
+            dialog.close()
+
+    def test_reveal_shows_the_password(self) -> None:
+        from vault.ui import viewer
+
+        dialog = viewer.SecretViewer(None, "/رمزها/گیت‌هاب/github.com.md", self.BODY)
+        try:
+            button, label, value = dialog._reveal_buttons[0]
+            self.assertEqual(value, "demo-pass")
+            button.setChecked(True)
+            self.assertEqual(label.text(), "demo-pass")
+            button.setChecked(False)
+            self.assertNotEqual(label.text(), "demo-pass")
+        finally:
+            dialog.close()
+
+    def test_a_card_gets_a_card_preview(self) -> None:
+        from vault.ui import viewer
+
+        dialog = viewer.SecretViewer(None, "/رمزها/بانک و پرداخت/بانک ملی/x.md", self.CARD)
+        try:
+            self.assertIsNotNone(dialog.card_preview)
+            preview = dialog.card_preview
+            assert preview is not None
+            self.assertEqual(preview.bank_name, "بانک ملی ایران")
+            self.assertEqual(preview.color, "#b3122f")
+            #: The number is grouped and its middle stays hidden.
+            self.assertTrue(preview.number.startswith("6037"))
+            self.assertTrue(preview.number.endswith("7890"))
+            self.assertIn("••••", preview.number)
+            self.assertEqual(preview.holder, "محمد آزمون")
+        finally:
+            dialog.close()
+
+    def test_editing_a_field_rewrites_the_body_and_the_row(self) -> None:
+        from unittest.mock import patch
+
+        from vault.ui import viewer
+
+        dialog = viewer.SecretViewer(None, "/رمزها/گیت‌هاب/github.com.md", self.BODY)
+        try:
+            label, _value, _secret = dialog._field_values[0]
+            with patch(
+                "vault.ui.viewer.QInputDialog.getText",
+                return_value=("new-user", True),
+            ):
+                self.assertTrue(
+                    dialog.edit_field(label, viewer.credentials.USERNAME_LABELS, "viewer.username")
+                )
+            self.assertEqual(label.property("rawValue"), "new-user")
+            self.assertEqual(label.text(), "new-user")
+            self.assertIn("نام کاربری: new-user", dialog.edit.toPlainText())
+            self.assertNotIn("نام کاربری: demo", dialog.edit.toPlainText())
+        finally:
+            dialog._dirty = False
+            dialog.close()
+
+    def test_changing_the_otp_replaces_the_field(self) -> None:
+        from unittest.mock import patch
+
+        from vault.ui import viewer
+
+        body = self.BODY.replace(
+            "\n\n## یادداشت",
+            "\nکد یکبارمصرف: OLDSEED\n\n## یادداشت",
+        )
+        dialog = viewer.SecretViewer(None, "/رمزها/گیت‌هاب/github.com.md", body)
+        try:
+            self.assertTrue(dialog.change_otp_button.isVisibleTo(dialog))
+            with patch(
+                "vault.ui.viewer.QInputDialog.getText",
+                return_value=("NEWSEED", True),
+            ):
+                self.assertTrue(dialog.change_otp())
+            text = dialog.edit.toPlainText()
+            self.assertEqual(text.count("کد یکبارمصرف:"), 1)
+            self.assertIn("کد یکبارمصرف: NEWSEED", text)
+            self.assertNotIn("OLDSEED", text)
+        finally:
+            dialog._dirty = False
+            dialog.close()
+
+    def test_the_note_is_its_own_tab(self) -> None:
+        from vault.ui import viewer
+
+        dialog = viewer.SecretViewer(None, "/رمزها/گیت‌هاب/github.com.md", self.BODY)
+        try:
+            self.assertEqual(dialog.tabs.count(), 2)
+            self.assertEqual(dialog.tabs.tabText(1), "یادداشت")
+            dialog.tabs.setCurrentIndex(1)
+            self.assertTrue(dialog.notes_box.isVisibleTo(dialog))
+            self.assertIn("فقط برای کار", dialog.notes_label.text())
+
+            plain = viewer.SecretViewer(None, "/رمزها/x.md", "# x\n\nنام کاربری: a\n")
+            try:
+                plain.tabs.setCurrentIndex(1)
+                self.assertTrue(plain.empty_note.isVisibleTo(plain))
+            finally:
+                plain.close()
+        finally:
+            dialog.close()
+
+    def test_the_raw_body_is_behind_a_toggle(self) -> None:
+        from vault.ui import viewer
+
+        dialog = viewer.SecretViewer(None, "/رمزها/گیت‌هاب/github.com.md", self.BODY)
+        try:
+            #: KeePassXC's shape: the form is what the dialog shows; the raw body is advanced.
+            self.assertFalse(dialog.edit.isVisibleTo(dialog))
+            self.assertTrue(dialog.raw_button.isCheckable())
+            dialog.raw_button.setChecked(True)
+            self.assertTrue(dialog.edit.isVisibleTo(dialog))
+            dialog.raw_button.setChecked(False)
+            self.assertFalse(dialog.edit.isVisibleTo(dialog))
+        finally:
+            dialog.close()
+
+    def test_an_otp_can_be_added_to_the_body(self) -> None:
+        from vault.ui import viewer
+
+        dialog = viewer.SecretViewer(None, "/رمزها/گیت‌هاب/github.com.md", self.BODY)
+        try:
+            self.assertIsNone(dialog.otp)
+            self.assertTrue(dialog.add_otp_button.isVisibleTo(dialog))
+            uri = "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+            self.assertTrue(dialog.add_otp(uri))
+            self.assertIn("کد یکبارمصرف", dialog.edit.toPlainText())
+            self.assertIn(uri, dialog.edit.toPlainText())
+            self.assertIsNotNone(dialog.otp)
+            self.assertTrue(dialog.otp_box.isVisibleTo(dialog))
+            self.assertFalse(dialog.add_otp_button.isVisibleTo(dialog))
+        finally:
+            #: Adding the field makes the body dirty on purpose; a dirty editor asks before
+            #: closing, and a modal question has no one to answer it in a headless test.
+            dialog._dirty = False
+            dialog.close()
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 is not installed")
 class SecretViewerOtpTest(unittest.TestCase):
     """The native viewer renders a live code for a credential body (desktop-only surface)."""
 

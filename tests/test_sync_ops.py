@@ -336,6 +336,70 @@ class OpsTransportTest(unittest.TestCase):
         finally:
             other.close()
 
+    def test_pull_starts_at_a_restored_clients_first_published_op(self) -> None:
+        """A device restored from another device's index numbers from the counter it inherited.
+
+        Its first op can be 7030 with nothing below it, and that base is not a gap: insisting on op
+        1 would drop every op that device ever writes.
+        """
+        for seq in (7030, 7031):
+            self.bucket.objects[f"sync/ops/restored/{seq:06d}.json"] = json.dumps(
+                {
+                    "op_id": f"restored-{seq:06d}",
+                    "client": "restored",
+                    "seq": seq,
+                    "ts": journal.now_ms(),
+                    "kind": "put",
+                    "path": f"n{seq}.md",
+                    "base_rev": 0,
+                    "rev": 1,
+                    "payload": {"blob_id": f"b{seq}", "size": 1},
+                    "vault_id": "vault-1",
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+
+        result = self.transport.pull(self.index)
+
+        self.assertEqual(result["gaps"], [], "the stream's base is not a hole")
+        self.assertEqual(result["applied"], 2)
+        self.assertIsNotNone(self.index.get_file("n7031.md"))
+
+    def test_an_op_whose_blob_is_gone_is_skipped_not_a_stall(self) -> None:
+        """One lost blob must not freeze the rest of that client's stream for good."""
+        directory = Path(tempfile.mkdtemp())
+        transport = sync_ops.OpsTransport(
+            self.bucket,
+            prefix="sync/",
+            vault_id="vault-1",
+            client_id="phone",
+            blob_path=lambda blob_id: directory / f"{blob_id}.enc",
+        )
+        self.bucket.objects["sync/files/b1/b1.enc"] = b"one"
+        self.bucket.objects["sync/files/b3/b3.enc"] = b"three"
+        for seq, blob in ((1, "b1"), (2, "gone"), (3, "b3")):
+            self.bucket.objects[f"sync/ops/desktop/{seq:06d}.json"] = json.dumps(
+                {
+                    "op_id": f"desktop-{seq:06d}",
+                    "client": "desktop",
+                    "seq": seq,
+                    "ts": journal.now_ms(),
+                    "kind": "put",
+                    "path": f"n{seq}.md",
+                    "base_rev": 0,
+                    "rev": 1,
+                    "payload": {"blob_id": blob, "size": 1},
+                    "vault_id": "vault-1",
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+
+        result = transport.pull(self.index)
+
+        self.assertEqual(result["skipped"], [{"client": "desktop", "seq": 2, "blob": "gone"}])
+        self.assertEqual(result["applied"], 2, "the ops after the lost content still apply")
+        self.assertIsNotNone(self.index.get_file("n3.md"))
+
     def test_a_foreign_vault_is_refused(self) -> None:
         self.bucket.objects["sync/ops/desktop/000001.json"] = json.dumps(
             {
@@ -466,7 +530,8 @@ class BlobTransferTest(unittest.TestCase):
         self.assertEqual((Path(self.b_dir) / "cafebabe.enc").read_bytes(), b"content")
         self.assertIsNotNone(self.b_home.index.get_file("note.md"))
 
-    def test_an_op_whose_blob_is_missing_is_not_applied(self) -> None:
+    def test_an_op_whose_blob_is_missing_is_skipped_and_reported(self) -> None:
+        """A published op whose blob is gone cannot be applied — and must not freeze the stream."""
         journal.record(
             self.b_home.index,
             "put",
@@ -494,7 +559,9 @@ class BlobTransferTest(unittest.TestCase):
 
         self.assertEqual(result["applied"], 0)
         self.assertIsNone(self.a_home.index.get_file("note.md"))
-        self.assertTrue(result["gaps"])
+        self.assertEqual(
+            [entry["seq"] for entry in result["skipped"]], [1], "the caller is told what was lost"
+        )
 
 
 if __name__ == "__main__":

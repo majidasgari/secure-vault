@@ -239,15 +239,17 @@ class AppPaths:
     repo_root: Path
     assets_dir: Path
     i18n_dir: Path
+    webui_dir: Path
 
 
 def app_paths() -> AppPaths:
-    """Return the repo root and its ``assets``/``i18n`` directories."""
+    """Return the repo root and its ``assets``/``i18n``/``webui`` directories."""
     repo_root = Path(__file__).resolve().parents[2]
     return AppPaths(
         repo_root=repo_root,
         assets_dir=repo_root / "assets",
         i18n_dir=repo_root / "i18n",
+        webui_dir=repo_root / "src" / "vault" / "webui",
     )
 
 

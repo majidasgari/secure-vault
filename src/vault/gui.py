@@ -61,6 +61,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--debug", action="store_true", help="verbose logging")
     parser.add_argument("--no-tray", action="store_true", help="do not use the system tray")
     parser.add_argument(
+        "--classic",
+        action="store_true",
+        help="use the old Qt-widget window instead of the embedded web UI",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="build the UI against a scratch vault, print SELFTEST OK and exit",
@@ -561,6 +566,11 @@ def main(argv: list[str] | None = None) -> int:
     os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
     os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
 
+    # The page is served over ``vault://``; the scheme must be known before the first profile.
+    from .shell import register_scheme
+
+    register_scheme()
+
     app = QApplication.instance() or QApplication(sys.argv[:1] or ["secure-vault"])
     app.setApplicationName("Secure Vault")
     app.setDesktopFileName("secure-vault")
@@ -607,6 +617,7 @@ def main(argv: list[str] | None = None) -> int:
         home=home,
         language=language,
         no_tray=args.no_tray,
+        ui_mode="classic" if args.classic else "shell",
         session_loader=lambda target: VaultSession(target),
         vault_creator=lambda target, password: VaultSession.create(target, password),
     )

@@ -1220,6 +1220,7 @@ class VaultSession:
         self.flush()
         # The new name has to reach the documents too, or every note that showed the picture now
         # shows a broken link and nothing tells the user why.
+        idx.learning_excerpts_move(source_path, dest_path)
         updated = self._repoint_references(source_path, dest_path, source=source)
         self._log(source=source, tool="move", target_path=dest_path, outcome="allow")
         self._emit_activity(
@@ -1270,6 +1271,197 @@ class VaultSession:
             self.write_file(path, updated.encode("utf-8"), source=source)
             changed += 1
         return changed
+
+    def find_references(self, path: str, *, source: str = SOURCE_UI) -> dict[str, Any]:
+        """List the ``normal`` notes whose text points at ``path`` (a file).
+
+        A reference is the file's own path (`vault:/attachments/x.png`, `/attachments/x.png`, a
+        relative path) or its bare file name with an extension, bounded so a word in prose is not
+        a reference — the same match the rename rewrites. Gated notes are skipped: their text is
+        not readable here, and reporting "a secret note mentions this picture" would leak more
+        than it reveals.
+        """
+        logical = normalize_vault_path(path)
+        self._require_unlocked()
+        idx = self._require_index()
+        row = idx.require_file(logical)
+        if int(row.get("is_dir", 0)):
+            return {"path": logical, "references": []}
+        found: list[dict[str, Any]] = []
+        for other in self._reference_paths(logical, include_gated=False):
+            candidate = idx.require_file(other)
+            found.append(
+                {
+                    "path": other,
+                    "name": other.rsplit("/", 1)[-1],
+                    "mtime": int(candidate.get("mtime") or 0),
+                    "sensitivity": "normal",
+                }
+            )
+        return {"path": logical, "references": found}
+
+    def _reference_paths(self, logical: str, *, include_gated: bool) -> list[str]:
+        """Documents whose text points at ``logical`` (optionally including gated ones).
+
+        The text is searched only; nothing about a gated document leaves this method. Normal
+        documents are found through the FTS index first (the preview asks on every arrow key,
+        and decrypting every note per keystroke was the slowdown); gated ones need the full scan
+        because their text is not indexed.
+        """
+        idx = self._require_index()
+        name = logical.rsplit("/", 1)[-1]
+        pattern = None
+        if name and "." in name:
+            pattern = re.compile(
+                rf"(?<![{self._NAME_CHARS}]){re.escape(name)}(?![{self._NAME_CHARS}])"
+            )
+
+        def matches(candidate: dict[str, Any]) -> bool:
+            other = str(candidate["logical_path"])
+            if other == logical:
+                return False
+            if not include_gated and str(candidate.get("sensitivity")) != "normal":
+                return False
+            try:
+                text = self._read_raw(candidate).decode("utf-8")
+            except (UnicodeDecodeError, VaultError):
+                return False
+            return logical in text or (pattern is not None and pattern.search(text))
+
+        found: list[str] = []
+        if not include_gated:
+            stem = name.rsplit(".", 1)[0] if "." in name else name
+            hits: list[int] = []
+            try:
+                hits = [file_id for file_id, _score in self.store.search_text(stem, limit=400)]
+            except VaultError:
+                hits = []
+            for file_id in hits:
+                candidate = idx.get_file_by_id(file_id)
+                if candidate is not None and matches(candidate):
+                    found.append(str(candidate["logical_path"]))
+            return found
+        for candidate in idx.walk("/"):
+            if int(candidate.get("is_dir", 0)) or not candidate.get("blob_id"):
+                continue
+            if matches(candidate):
+                found.append(str(candidate["logical_path"]))
+        return found
+
+    _REF_TOKEN = re.compile(r"[A-Za-z0-9\u0600-\u06FF][A-Za-z0-9\u0600-\u06FF._-]*\.[A-Za-z0-9]{1,8}")
+
+    def _attachment_rows(self) -> list[dict[str, Any]]:
+        """Every file under ``attachments/`` (metadata rows, directories skipped)."""
+        return [
+            row
+            for row in self._require_index().walk("attachments")
+            if not int(row.get("is_dir", 0)) and row.get("blob_id")
+        ]
+
+    def orphan_attachments(self) -> list[str]:
+        """Return the attachments no document references (one text pass per document).
+
+        Every note is read for this — including gated ones — because a picture used by a
+        ``secret`` note must not be deleted as "unused". The text is only searched, never
+        returned, logged or cached.
+        """
+        rows = self._attachment_rows()
+        if not rows:
+            return []
+        by_name: dict[str, str] = {
+            str(row["logical_path"]).rsplit("/", 1)[-1]: str(row["logical_path"])
+            for row in rows
+        }
+        used: set[str] = set()
+        #: Non-ASCII names (rare, e.g. a Persian file name) are not covered by the token regex;
+        #: they are checked with the same bounded match the rename uses.
+        foreign = {
+            name: (path, re.compile(rf"(?<![{self._NAME_CHARS}]){re.escape(name)}(?![{self._NAME_CHARS}])"))
+            for name, path in by_name.items()
+            if not name.isascii()
+        }
+        for note in self._require_index().walk("/"):
+            if int(note.get("is_dir", 0)) or not note.get("blob_id"):
+                continue
+            if str(note["logical_path"]).startswith("/attachments/"):
+                continue                    # an attachment is not a document
+            try:
+                text = self._read_raw(note).decode("utf-8")
+            except (UnicodeDecodeError, VaultError):
+                continue
+            for token in self._REF_TOKEN.findall(text):
+                path = by_name.get(token)
+                if path is not None:
+                    used.add(path)
+            for name, (path, pattern) in foreign.items():
+                if path not in used and name in text and pattern.search(text):
+                    used.add(path)
+        return [path for path in by_name.values() if path not in used]
+
+    def purge_orphan_attachments(self, *, source: str = SOURCE_UI) -> dict[str, Any]:
+        """Delete every attachment no note points at; returns the paths that went."""
+        orphans = self.orphan_attachments()
+        deleted: list[str] = []
+        for path in orphans:
+            try:
+                self.delete(path, source=source)
+                deleted.append(path)
+            except VaultError:
+                continue  # a lock or a race: the next purge picks it up
+        return {"deleted": len(deleted), "paths": deleted}
+
+    def attachments_only_used_by(self, path: str) -> list[str]:
+        """Attachments referenced by ``path`` and by no other document (before a delete).
+
+        Gated documents are read too (the text is searched, never returned): an attachment that
+        a ``secret`` note also uses must survive the delete of a normal note.
+        """
+        logical = normalize_vault_path(path)
+        row = self._require_index().require_file(logical)
+        if int(row.get("is_dir", 0)):
+            return []
+        try:
+            text = self._read_raw(row).decode("utf-8")
+        except (UnicodeDecodeError, VaultError):
+            return []
+        candidates: list[str] = []
+        for attachment in self._attachment_rows():
+            other = str(attachment["logical_path"])
+            name = other.rsplit("/", 1)[-1]
+            if name not in text:
+                continue
+            pattern = re.compile(
+                rf"(?<![{self._NAME_CHARS}]){re.escape(name)}(?![{self._NAME_CHARS}])"
+            )
+            if pattern.search(text):
+                candidates.append(other)
+        if not candidates:
+            return []
+        #: One pass over every document: for each candidate picture, who else mentions it?
+        #: (Gated documents count here — deleting a picture a secret note also uses would be
+        #: silent data loss, so the scan is wider than the UI's "used in" list.)
+        patterns = {
+            other: re.compile(
+                rf"(?<![{self._NAME_CHARS}]){re.escape(other.rsplit('/', 1)[-1])}"
+                rf"(?![{self._NAME_CHARS}])"
+            )
+            for other in candidates
+        }
+        used_by: dict[str, set[str]] = {other: set() for other in candidates}
+        for candidate in self._require_index().walk("/"):
+            if int(candidate.get("is_dir", 0)) or not candidate.get("blob_id"):
+                continue
+            other = str(candidate["logical_path"])
+            try:
+                other_text = self._read_raw(candidate).decode("utf-8")
+            except (UnicodeDecodeError, VaultError):
+                continue
+            for attachment in candidates:
+                if other == attachment:
+                    continue
+                if attachment in other_text or patterns[attachment].search(other_text):
+                    used_by[attachment].add(other)
+        return [attachment for attachment, users in used_by.items() if users <= {logical} and users]
 
     def copy(self, src: str, dst: str, *, source: str = SOURCE_UI) -> dict[str, Any]:
         """Copy a file or directory recursively and return the destination row."""
@@ -1362,6 +1554,8 @@ class VaultSession:
         for row in removed:
             self._store.remove_file(int(row["id"]))
             self._forget_semantic(int(row["id"]))
+            #: Text cards are keyed by path, not file id, so the FK cascade cannot reach them.
+            self._require_index().learning_excerpts_delete(str(row["logical_path"]))
         if removed:
             self._journal_delete(logical, base_rev=base_rev)
         self.flush()
@@ -1681,6 +1875,172 @@ class VaultSession:
                 outcome="allow",
             )
         return {"path": "/" + logical.lstrip("/"), "removed": removed}
+
+    #: Longest passage a text card keeps (a selection, not a chapter).
+    EXCERPT_MAX_CHARS = 4000
+
+    def learning_excerpt_add(
+        self, path: str, text: str, heading: str | None = None, *, source: str = SOURCE_UI
+    ) -> dict[str, Any]:
+        """Put a *passage* of a note into the learning cycle.
+
+        The card is not the note: it carries the selected text (sealed — the index is plaintext
+        metadata) plus the note it came from, so several passages of one note can be learned
+        separately. Selecting the same passage twice returns the card that already exists.
+        """
+        logical = normalize_vault_path(path)
+        self._require_unlocked()
+        self._require_writable("learning_excerpt_add")
+        idx = self._require_index()
+        row = idx.require_file(logical)
+        if int(row["is_dir"]):
+            raise BadRequest("is_directory", details={"path": logical})
+        if str(row["sensitivity"]) != "normal":
+            # A secret note's text never enters the page; a card from it would put it there.
+            raise PermissionDenied("excerpt_normal_only", details={"path": logical})
+        excerpt = str(text or "").strip()
+        if not excerpt:
+            raise BadRequest("empty_excerpt", details={"path": logical})
+        excerpt = excerpt[: self.EXCERPT_MAX_CHARS]
+        for existing in idx.learning_excerpts_for_path(logical):
+            try:
+                same = self._open_note(
+                    {"id": existing["seal_id"], "enc": existing["seal_enc"]}
+                )
+            except (VaultError, ValueError):
+                continue
+            if same == excerpt:
+                return self._learning_excerpt_entry(existing, now_ms())
+        moment = now_ms()
+        stage, due = learning.started(moment)
+        seal = self._seal_note(excerpt)
+        card_id = idx.learning_excerpt_add(
+            logical,
+            " ".join(str(heading or "").split())[:160],
+            seal["id"],
+            seal["enc"],
+            stage=stage,
+            due=due,
+            started=moment,
+            now=moment,
+        )
+        self.flush()
+        self._log(
+            source=source, tool="learning_excerpt_add", target_path=logical, outcome="allow"
+        )
+        card = idx.learning_excerpt(card_id) or {}
+        return self._learning_excerpt_entry(card, moment)
+
+    def learning_excerpts(self, *, now: int | None = None) -> dict[str, Any]:
+        """Return the text cards: due today (and missed) plus the ones still ahead."""
+        self._require_unlocked()
+        moment = now_ms() if now is None else int(now)
+        entries = [
+            self._learning_excerpt_entry(row, moment)
+            for row in self._require_index().learning_excerpts()
+        ]
+        due = [entry for entry in entries if entry["due"] and entry["due"] <= moment]
+        upcoming = [entry for entry in entries if entry["due"] and entry["due"] > moment]
+        return {
+            "now": moment,
+            "due": due,
+            "upcoming": upcoming,
+            "count": len(due),
+            "intervals": list(learning.INTERVALS_DAYS),
+        }
+
+    def _learning_excerpt_entry(self, row: dict[str, Any], now: int) -> dict[str, Any]:
+        """Shape one stored excerpt card for the clients (text included when unlocked)."""
+        logical = str(row.get("path") or "")
+        stage = int(row.get("stage") or 0)
+        due = int(row.get("due") or 0)
+        try:
+            text = self._open_note({"id": row.get("seal_id"), "enc": row.get("seal_enc")})
+        except (VaultError, ValueError):
+            text = ""
+        file_row = self._require_index().get_file(logical) or {}
+        return {
+            "kind": "excerpt",
+            "id": int(row.get("id") or 0),
+            "path": "/" + logical.lstrip("/"),
+            "name": logical.rsplit("/", 1)[-1],
+            "emoji": file_row.get("emoji"),
+            "heading": str(row.get("heading") or ""),
+            "text": text,
+            "stage": stage,
+            "total": learning.TOTAL_STAGES,
+            "due": due,
+            "created": int(row.get("created") or 0),
+            "overdue_days": learning.days_overdue(due, now),
+        }
+
+    def learning_excerpt_seen(self, card_id: int, *, source: str = SOURCE_UI) -> dict[str, Any]:
+        """Record one review of a text card; the sixth one ends its cycle."""
+        self._require_unlocked()
+        self._require_writable("learning_excerpt_seen")
+        idx = self._require_index()
+        row = idx.learning_excerpt(card_id)
+        if row is None:
+            raise NotFound("excerpt_not_found", details={"id": int(card_id)})
+        moment = now_ms()
+        stage, due = learning.reviewed(moment, int(row["stage"]))
+        if learning.is_complete(stage):
+            idx.learning_excerpt_delete(card_id)
+            self.flush()
+            self._log(
+                source=source, tool="learning_excerpt_seen", target_path=str(row["path"]),
+                outcome="allow",
+            )
+            return {"id": int(card_id), "removed": True, "stage": stage, "due": 0}
+        idx.learning_excerpt_update(
+            card_id,
+            stage=stage,
+            due=due,
+            started=int(row["started"]),
+            seen=int(row["seen"]) + 1,
+        )
+        self.flush()
+        self._log(
+            source=source, tool="learning_excerpt_seen", target_path=str(row["path"]),
+            outcome="allow",
+        )
+        return self._learning_excerpt_entry(idx.learning_excerpt(card_id) or row, moment)
+
+    def learning_excerpt_reset(self, card_id: int, *, source: str = SOURCE_UI) -> dict[str, Any]:
+        """Restart a text card's cycle from the first interval (tomorrow), like a note's reset."""
+        self._require_unlocked()
+        self._require_writable("learning_excerpt_reset")
+        idx = self._require_index()
+        row = idx.learning_excerpt(card_id)
+        if row is None:
+            raise NotFound("excerpt_not_found", details={"id": int(card_id)})
+        moment = now_ms()
+        stage, due = learning.started(moment)
+        idx.learning_excerpt_update(
+            card_id, stage=stage, due=due, started=moment, seen=0
+        )
+        self.flush()
+        self._log(
+            source=source, tool="learning_excerpt_reset", target_path=str(row["path"]),
+            outcome="allow",
+        )
+        return self._learning_excerpt_entry(idx.learning_excerpt(card_id) or row, moment)
+
+    def learning_excerpt_stop(self, card_id: int, *, source: str = SOURCE_UI) -> dict[str, Any]:
+        """Remove a text card from learning."""
+        self._require_unlocked()
+        self._require_writable("learning_excerpt_stop")
+        idx = self._require_index()
+        row = idx.learning_excerpt(card_id)
+        if row is None:
+            return {"id": int(card_id), "removed": False}
+        idx.learning_excerpt_delete(card_id)
+        self.flush()
+        self._log(
+            source=source, tool="learning_excerpt_stop", target_path=str(row["path"]),
+            outcome="allow",
+        )
+        return {"id": int(card_id), "removed": True}
 
     def folder_note(self, path: str, *, source: str = SOURCE_UI) -> str | None:
         """Return the note attached to a folder, if any."""
@@ -2266,6 +2626,7 @@ class VaultSession:
                 "applied": 0,
                 "duplicates": 0,
                 "gaps": [],
+                "skipped": [],
                 "conflicts": len(journal_mod.unresolved(index)),
                 "pending": pending,
                 "more": True,
@@ -2284,6 +2645,7 @@ class VaultSession:
             "applied": int(pulled["applied"]),
             "duplicates": int(pulled["duplicates"]),
             "gaps": list(pulled["gaps"]),
+            "skipped": list(pulled.get("skipped") or []),
             "conflicts": len(journal_mod.unresolved(index)),
             "pending": self.pending_ops(),
             "more": more,

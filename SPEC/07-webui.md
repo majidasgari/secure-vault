@@ -83,6 +83,22 @@ column: filter box + folder tree + file list of the selected folder (name, level
 size, mtime) · centre: editor (markdown) with a preview toggle · right column: tabs
 **Search | Log | Settings** · footer/status bar: lock state, file count, agents connected,
 auto-lock countdown.
+
+**Header**: a **recently-opened** page survives restarts and is shown on a fresh start
+(header clock button, `ui.json` via the shell bridge); **Ctrl/Cmd+K** is a Spotlight-style quick
+search. One **منو** dropdown carries the native menu (the Qt menu bar is hidden); the
+search box is a sidebar tab (`پوشهها` / `برچسبها` / `جستجو`), not a header field.
+
+**List views (desktop, ≥ 1100 px)**: a third column, the **preview sidebar** (`#panel-right`),
+renders the row the arrow keys land on — markdown for a note, the picture for an image, a lock
+line for `secret`/`secretfile` (never fetched) — collapse/expand from the header (`▥`), the
+choice remembered. While it is open a **single click only selects** (double click or Enter opens
+the file); the keyboard walks the list with ↑/↓, Home/End and PageUp/PageDown and the selected
+row is highlighted. Rows carry no badge for `normal` files (a closed 🔒 for the two gated
+levels), a note's `.md` suffix is hidden, and an image row shows a lazy thumbnail. Under it, **“used in”** lists the `normal` notes that point at the file
+(`vault.references`, UI-only) with a button per note that opens it. Dates follow a calendar
+switch in the settings dialog: **شمسی** (default for `fa`, `gregorianToJalali()`, no dependency) or
+**میلادی**, remembered per machine.
 **Mobile (≤ 760 px)**: single column; the tree/log/search become full-screen panels that slide
 over; the toolbar collapses to icons; tap targets ≥ 40 px. Persian-first typography (Vazirmatn,
 `dir="rtl"` on `<html>` for `fa`, 16 px base, generous line-height).

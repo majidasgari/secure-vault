@@ -96,6 +96,10 @@ class TrayIcon(QObject):
                 action = QAction(menu)
                 if callback is not None:
                     action.triggered.connect(callback)
+                else:
+                    # No callback means the surface does not exist in this mode (the embedded
+                    # shell has no separate web UI): hide it rather than leave a dead item.
+                    action.setVisible(False)
                 menu.addAction(action)
                 self.actions[name] = action
             take = QAction(menu)

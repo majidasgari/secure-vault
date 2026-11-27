@@ -107,6 +107,9 @@ class OpsTransport:
         local = self.blob_path(blob_id)
         if not local.is_file():
             # We do not have the bytes (an op referring to a blob from a peer): it uploads its own.
+            # For our own op this means the content is gone, and the op ships without it — say so,
+            # because such an op blocks every peer's pull at that sequence.
+            self._note(f"ops: blob {blob_id} is not on disk, the op carries no content")
             return True
         try:
             data = local.read_bytes()
@@ -125,16 +128,17 @@ class OpsTransport:
             return False
 
     def _ensure_blob(self, blob_id: str) -> bool:
-        """Fetch a blob the op refers to when it is not on this device yet."""
+        """Fetch a blob the op refers to when it is not on this device yet.
+
+        False means the bucket really has no such object; a transport failure raises instead, so a
+        caller never mistakes a dropped connection for content that is gone for good.
+        """
         if self.blob_path is None or not blob_id:
             return True
         local = self.blob_path(blob_id)
         if local.is_file() and local.stat().st_size > 0:
             return True
-        try:
-            data = self.client.get(self.blob_key(blob_id))
-        except Exception:  # noqa: BLE001
-            return False
+        data = self.client.get(self.blob_key(blob_id))
         if not data:
             self._note(f"ops: blob {blob_id} is missing in the bucket")
             return False
@@ -293,6 +297,7 @@ class OpsTransport:
         conflicts = 0
         duplicates = 0
         gaps: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
         more = False
         # One listing per peer, first, so the progress sink has a real denominator before the
         # first (slow) GET: the fetch loop below is where the minutes go.
@@ -314,7 +319,10 @@ class OpsTransport:
         self._progress("pull", 0, total)
         for client, seen, available in plan:
             batch: list[dict[str, Any]] = []
-            expected = seen + 1
+            # A device restored from another device's index keeps numbering from the counter it
+            # inherited, so its first published op can be far past 1. For a client we have never
+            # applied anything from, that first op is the stream's base — not a gap.
+            expected = seen + 1 if seen else min(available)
             for seq in available:
                 if max_ops is not None and len(batch) >= max_ops:
                     more = True
@@ -336,8 +344,17 @@ class OpsTransport:
                 payload = dict(op.get("payload") or {})
                 if str(op.get("kind")) == "put" and payload.get("blob_id"):
                     if not self._ensure_blob(str(payload["blob_id"])):
-                        gaps.append({"client": client, "missing": [], "at": seq, "blob": True})
-                        break
+                        # The op object is published, so its blob was there when it went out; one
+                        # that is gone now can never be applied, and stopping here would freeze
+                        # every later op of this client for good. Step over it and report it.
+                        self._note(f"ops: op {client}/{seq} skipped, blob {payload['blob_id']} gone")
+                        skipped.append(
+                            {"client": client, "seq": seq, "blob": str(payload["blob_id"])}
+                        )
+                        expected += 1
+                        fetched += 1
+                        self._progress("pull", fetched, total)
+                        continue
                 if op.get("vault_id") and str(op["vault_id"]) != self.vault_id:
                     raise SyncError(
                         "vault_id_mismatch",
@@ -357,6 +374,7 @@ class OpsTransport:
             "conflicts": conflicts,
             "duplicates": duplicates,
             "gaps": gaps,
+            "skipped": skipped,
             "more": more,
         }
 

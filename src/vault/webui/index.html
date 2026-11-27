@@ -47,25 +47,58 @@
       <button id="btn-menu" type="button" class="icon-btn mobile-only"
               data-i18n-title="web.mobile_tree">☰</button>
       <span class="brand">🛡️ <span data-i18n="web.title"></span></span>
-      <form id="global-search-form" class="global-search" role="search">
-        <select id="search-kind" class="kind-select" data-i18n-title="web.search_kind">
-          <option value="filenames" data-i18n="web.filenames"></option>
-          <option value="text" data-i18n="web.text"></option>
-          <option value="semantic" data-i18n="web.semantic"></option>
-        </select>
-        <input id="global-search" type="search" autocomplete="off" dir="auto"
-               data-i18n-placeholder="web.global_search_placeholder">
-        <button id="btn-global-search" type="submit" data-i18n="search.button"></button>
-      </form>
       <span class="spacer"></span>
       <div class="header-actions">
-        <button id="btn-sync" type="button" data-i18n="web.sync" data-i18n-title="web.sync_now"></button>
+        <button id="btn-back" type="button" class="icon-btn back-button"
+                data-i18n-title="web.back" data-i18n-aria="web.back">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M15 18l-6-6 6-6"/>
+          </svg>
+        </button>
+        <button id="btn-preview" type="button" class="icon-btn" data-i18n-title="preview.toggle"
+                aria-pressed="true">▥</button>
+        <button id="btn-recents" type="button" class="icon-btn" data-i18n-title="recents.title"
+                data-i18n-aria="recents.title">🕘</button>
+        <button id="btn-app-menu" type="button" data-i18n="web.menu" aria-haspopup="true"
+                aria-expanded="false">☰ <span data-i18n="web.menu"></span></button>
         <button id="btn-theme" type="button" class="icon-btn" data-i18n-title="web.theme">◐</button>
-        <select id="lang-select" class="lang-select header-select" data-i18n-title="web.language"
-                hidden></select>
+        <button id="btn-settings" type="button" class="icon-btn" data-i18n-title="menu.settings"
+                hidden>⚙</button>
         <button id="btn-lock" type="button" data-i18n="web.lock"></button>
       </div>
     </header>
+
+    <div id="app-menu" class="app-menu" hidden>
+      <div class="app-menu-group">
+        <button type="button" data-menu-action="new_note" data-i18n="menu.new_note"></button>
+        <button type="button" data-menu-action="new_folder" data-i18n="menu.new_folder"></button>
+        <button type="button" data-menu-action="new_credential" data-i18n="menu.new_credential"></button>
+        <button type="button" data-menu-action="new_card" data-i18n="menu.new_card"></button>
+      </div>
+      <div class="app-menu-group">
+        <button type="button" data-menu-action="recents" data-i18n="recents.title"></button>
+        <button type="button" data-menu-action="spotlight" data-i18n="web.quick_search"></button>
+        <button type="button" data-menu-action="search" data-i18n="web.search"></button>
+        <button type="button" data-menu-action="refresh" data-i18n="web.refresh"></button>
+      </div>
+      <div class="app-menu-group">
+        <button type="button" data-menu-action="import" data-i18n="menu.import"></button>
+        <button type="button" data-menu-action="settings" data-i18n="menu.settings"></button>
+      </div>
+      <div class="app-menu-group">
+        <button type="button" data-menu-action="verify" data-i18n="menu.verify"></button>
+        <button type="button" data-menu-action="semantic" data-i18n="menu.semantic_index"></button>
+        <button type="button" data-menu-action="sync" data-i18n="menu.sync"></button>
+        <button type="button" data-menu-action="conflicts" data-i18n="menu.conflicts"></button>
+      </div>
+      <div class="app-menu-group">
+        <button type="button" data-menu-action="lock" data-i18n="menu.lock"></button>
+        <button type="button" data-menu-action="log" data-i18n="menu.open_log"></button>
+        <button type="button" data-menu-action="about" data-i18n="menu.about"></button>
+        <button type="button" data-menu-action="quit" class="danger" data-i18n="menu.quit"></button>
+      </div>
+    </div>
 
     <p id="readonly-banner" class="stale-banner readonly-banner" hidden>
       <span id="readonly-text"></span>
@@ -79,21 +112,57 @@
     <div id="mobile-backdrop" class="mobile-backdrop" hidden></div>
     <main class="layout">
       <aside id="panel-left" class="panel panel-left">
-        <div class="panel-head">
-          <input id="filter-input" type="search" dir="auto" data-i18n-placeholder="web.filter_placeholder">
-          <button id="btn-refresh" type="button" class="icon-btn" data-i18n-title="web.refresh">⟳</button>
+        <div class="sidebar-tabs" role="tablist">
+          <button id="tab-folders" type="button" class="sidebar-tab active" role="tab"
+                  aria-selected="true" data-i18n="web.tree_heading"></button>
+          <button id="tab-tags" type="button" class="sidebar-tab" role="tab"
+                  aria-selected="false">
+            <span data-i18n="web.tags_heading"></span>
+            <span id="tags-tab-count" class="tab-count" hidden></span>
+          </button>
+          <button id="tab-search" type="button" class="sidebar-tab" role="tab"
+                  aria-selected="false" data-i18n="web.search"></button>
+          <button id="btn-pin-sidebar" type="button" class="sidebar-pin" role="switch"
+                  aria-checked="true" data-i18n-title="web.sidebar_unpin">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>
+            </svg>
+          </button>
         </div>
-        <div class="sidebar-actions">
-          <button id="btn-new-note-side" type="button" data-i18n="web.new_note"></button>
-          <button id="btn-new-folder" type="button" data-i18n="web.new_folder"></button>
-        </div>
-        <div class="panel-section">
-          <h3 class="section-title" data-i18n="web.tree_heading"></h3>
+        <div id="pane-folders" class="sidebar-pane">
+          <div class="panel-head panel-head-end">
+            <button id="btn-refresh" type="button" class="icon-btn" data-i18n-title="web.refresh">⟳</button>
+          </div>
           <ul id="folder-tree" class="tree"></ul>
+          <div class="new-bar">
+            <div id="new-menu" class="new-menu" hidden>
+              <button id="btn-new-folder" type="button" data-i18n="web.new_folder"></button>
+              <button id="btn-new-note-side" type="button" data-i18n="web.new_note"></button>
+              <button id="btn-new-credential" type="button" data-i18n="menu.new_credential"></button>
+              <button id="btn-new-card" type="button" data-i18n="menu.new_card"></button>
+            </div>
+            <button id="btn-new-menu" type="button" class="new-open" aria-haspopup="true"
+                    aria-expanded="false">＋ <span data-i18n="web.new"></span></button>
+          </div>
         </div>
-        <div class="tags">
-          <h3 class="section-title" data-i18n="web.tags_heading"></h3>
-          <div id="tag-chips" class="chips"></div>
+        <div id="pane-tags" class="sidebar-pane" hidden>
+          <input id="tag-search" class="tag-search" type="search" dir="auto"
+                 data-i18n-placeholder="web.tag_filter">
+          <ul id="tag-list" class="tag-list"></ul>
+        </div>
+        <div id="pane-search" class="sidebar-pane" hidden>
+          <form id="global-search-form" class="side-search" role="search">
+            <select id="search-kind" class="kind-select" data-i18n-title="web.search_kind">
+              <option value="filenames" data-i18n="web.filenames"></option>
+              <option value="text" data-i18n="web.text"></option>
+              <option value="semantic" data-i18n="web.semantic"></option>
+            </select>
+            <input id="global-search" type="search" autocomplete="off" dir="auto"
+                   data-i18n-placeholder="web.global_search_placeholder">
+            <button id="btn-global-search" type="submit" data-i18n="search.button"></button>
+          </form>
+          <p class="muted small" data-i18n="web.search_in_sidebar"></p>
         </div>
         <!-- The two actions worth a fixed place: the learning cards, and pulling the bucket now. -->
         <div class="panel-foot">
@@ -107,53 +176,88 @@
       </aside>
 
       <section id="panel-center" class="panel panel-center">
+        <div id="multi-bar" class="multi-bar" hidden>
+          <span id="multi-label" class="multi-label"></span>
+          <span class="spacer"></span>
+          <button id="btn-multi-delete" type="button" class="danger"
+                  data-i18n="web.delete_selected"></button>
+          <button id="btn-multi-clear" type="button" data-i18n="web.clear_selection"></button>
+        </div>
         <div id="view-welcome" class="view-pane welcome">
           <p data-i18n="web.welcome"></p>
         </div>
 
+        <div id="view-recents" class="view-pane" hidden>
+          <h1 data-i18n="recents.title"></h1>
+          <p id="recents-empty" class="muted" data-i18n="recents.empty" hidden></p>
+          <ul id="recents-list" class="notes-list" role="listbox" tabindex="0"></ul>
+        </div>
+
         <div id="view-folder" class="view-pane" hidden>
           <nav id="folder-crumbs" class="breadcrumbs"></nav>
-          <label class="note-label" for="folder-note-input" data-i18n="browser.folder_note"></label>
-          <textarea id="folder-note-input" class="note-input" dir="auto" rows="2"></textarea>
           <h2 data-i18n="web.notebooks"></h2>
           <ul id="notebook-list" class="notebook-list"></ul>
           <h2 id="notes-heading"></h2>
-          <ul id="notes-list" class="notes-list"></ul>
+          <ul id="notes-list" class="notes-list" role="listbox" tabindex="0"></ul>
         </div>
 
         <div id="view-note" class="view-pane" hidden>
           <div class="note-head">
             <nav id="note-crumbs" class="breadcrumbs"></nav>
             <div class="note-actions">
-              <button id="btn-note-learn-top" type="button" data-i18n="learn.start"></button>
-              <button id="btn-note-edit-top" type="button" class="primary" data-i18n="menu.edit"></button>
-              <button id="btn-note-history-top" type="button" data-i18n="editor.history"></button>
-              <button id="btn-note-raw-top" type="button" data-i18n="web.raw"></button>
-              <button id="btn-note-download" type="button" data-i18n="web.download"
-                      data-i18n-title="web.download_title"></button>
+              <button id="btn-note-menu" type="button" class="note-menu-btn"
+                      data-i18n-title="note.actions" data-i18n-aria="note.actions"
+                      aria-haspopup="true" aria-expanded="false">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
+                  <circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/>
+                  <circle cx="12" cy="19" r="1.8"/>
+                </svg>
+              </button>
+              <div id="note-menu" class="note-menu" hidden>
+              <button id="btn-note-learn-top" type="button">
+                <span class="menu-icon" aria-hidden="true">🎓</span>
+                <span id="btn-note-learn-label" data-i18n="learn.start"></span>
+              </button>
+              <button id="btn-note-edit-top" type="button">
+                <span class="menu-icon" aria-hidden="true">✏️</span>
+                <span data-i18n="menu.edit"></span>
+              </button>
+              <button id="btn-note-history-top" type="button">
+                <span class="menu-icon" aria-hidden="true">🕘</span>
+                <span data-i18n="editor.history"></span>
+              </button>
+              <button id="btn-note-raw-top" type="button">
+                <span class="menu-icon" aria-hidden="true">📄</span>
+                <span data-i18n="web.raw"></span>
+              </button>
+              <button id="btn-note-download" type="button" data-i18n-title="web.download_title">
+                <span class="menu-icon" aria-hidden="true">⬇️</span>
+                <span data-i18n="web.download"></span>
+              </button>
               <select id="print-orientation" data-i18n-title="web.print_orientation">
                 <option value="portrait" data-i18n="web.print_portrait"></option>
                 <option value="landscape" data-i18n="web.print_landscape"></option>
               </select>
-              <button id="btn-note-print" type="button" data-i18n="web.print"
-                      data-i18n-title="web.print_title"></button>
-              <button id="btn-note-rename-top" type="button"
-                      data-i18n="menu.rename"></button>
-              <button id="btn-note-delete-top" type="button" class="danger"
-                      data-i18n="menu.delete"></button>
+              <button id="btn-note-print" type="button" data-i18n-title="web.print_title">
+                <span class="menu-icon" aria-hidden="true">🖨️</span>
+                <span data-i18n="web.print"></span>
+              </button>
+              <button id="btn-note-emoji" type="button">
+                <span class="menu-icon" aria-hidden="true">🎨</span>
+                <span data-i18n="menu.emoji"></span>
+              </button>
+              <button id="btn-note-rename-top" type="button">
+                <span class="menu-icon" aria-hidden="true">✒️</span>
+                <span data-i18n="menu.rename"></span>
+              </button>
+              <button id="btn-note-delete-top" type="button" class="danger">
+                <span class="menu-icon" aria-hidden="true">🗑</span>
+                <span data-i18n="menu.delete"></span>
+              </button>
+              </div>
             </div>
           </div>
-          <h1 id="note-title" dir="auto"></h1>
-          <p id="note-meta" class="meta-line"></p>
-          <p id="file-note-print" dir="auto" hidden></p>
-          <label class="note-label" for="file-note-input" data-i18n="browser.file_note"></label>
-          <textarea id="file-note-input" class="note-input" dir="auto" rows="2"></textarea>
-          <div id="note-tags" class="chips"></div>
-          <a id="note-source" class="source-link" target="_blank" rel="noopener noreferrer" hidden></a>
-          <article id="note-body" class="preview" dir="auto"></article>
-        </div>
-
-        <div id="view-edit" class="view-pane" hidden>
+        <div id="view-edit" class="view-pane note-editor-pane" hidden>
           <div class="format-toolbar">
             <div id="format-toolbar"></div>
             <input id="image-input" type="file" accept="image/*" multiple hidden>
@@ -164,13 +268,13 @@
             <select id="level-select" hidden>
               <option value="normal" data-i18n="level.normal"></option>
               <option value="secret" data-i18n="level.secret"></option>
-              <option value="secretfile" data-i18n="level.secretfile"></option>
             </select>
             <button id="btn-visual" type="button" data-i18n="editor.visual"
                     data-i18n-title="editor.visual_title" aria-pressed="false"></button>
-            <button id="btn-preview" type="button" data-i18n="web.preview"></button>
+            <button id="btn-editor-preview" type="button" data-i18n="web.preview"></button>
             <button id="btn-cancel" type="button" data-i18n="web.cancel"></button>
-            <button id="btn-save" type="button" class="primary" data-i18n="web.save"></button>
+            <button id="btn-save" type="button" data-i18n="web.save"></button>
+            <button id="btn-save-back" type="button" class="primary" data-i18n="web.save_back"></button>
           </div>
           <div id="dirty-indicator" class="dirty" hidden data-i18n="editor.unsaved_title"></div>
           <div class="edit-split">
@@ -180,17 +284,25 @@
           </div>
         </div>
 
+          <h1 id="note-title" dir="auto"></h1>
+          <p id="note-meta" class="meta-line"></p>
+          <p id="file-note-print" dir="auto" hidden></p>
+          <div id="note-tags" class="chips"></div>
+          <a id="note-source" class="source-link" target="_blank" rel="noopener noreferrer" hidden></a>
+          <article id="note-body" class="preview" dir="auto"></article>
+        </div>
+
         <div id="view-tag" class="view-pane" hidden>
           <nav class="breadcrumbs"><span id="tag-crumbs"></span></nav>
           <h2 id="tag-heading"></h2>
-          <ul id="tag-results" class="notes-list"></ul>
+          <ul id="tag-results" class="notes-list" role="listbox" tabindex="0"></ul>
         </div>
 
         <div id="view-search" class="view-pane" hidden>
           <nav class="breadcrumbs"><span id="search-crumbs"></span></nav>
           <h2 id="search-heading"></h2>
           <p id="search-status" class="muted"></p>
-          <ul id="global-results" class="results"></ul>
+          <ul id="global-results" class="results" role="listbox" tabindex="0"></ul>
         </div>
 
         <div id="view-learn" class="view-pane" hidden>
@@ -210,6 +322,9 @@
             <p id="learn-card-meta" class="meta-line"></p>
             <article id="learn-card-body" class="preview" dir="auto" hidden></article>
           </div>
+          <h2 data-i18n="learn.excerpts_heading"></h2>
+          <p id="learn-excerpts-empty" class="muted" data-i18n="learn.excerpts_empty"></p>
+          <ul id="learn-excerpts" class="notes-list excerpt-list"></ul>
           <h2 data-i18n="learn.due_heading"></h2>
           <p id="learn-due-empty" class="muted" data-i18n="learn.empty_due"></p>
           <ul id="learn-due" class="notes-list"></ul>
@@ -219,6 +334,42 @@
         </div>
 
       </section>
+
+      <aside id="panel-right" class="panel panel-right">
+        <div id="preview-resizer" class="preview-resizer" role="separator"
+             aria-orientation="vertical" tabindex="0" data-i18n-title="preview.resize"></div>
+        <div class="panel-head preview-head">
+          <span id="side-title" class="preview-title">پیش‌نمایش</span>
+          <span id="preview-level" class="badge" hidden></span>
+          <span class="spacer"></span>
+          <button id="btn-pin-preview" type="button" class="icon-btn preview-pin" role="switch"
+                  aria-checked="true" data-i18n-title="preview.unpin"
+                  data-i18n-aria="preview.unpin">📌</button>
+          <button id="btn-preview-close" type="button" class="icon-btn"
+                  data-i18n-title="preview.collapse" data-i18n-aria="preview.collapse">✕</button>
+        </div>
+        <div id="toc-pane" class="toc-pane" hidden>
+          <ul id="toc-list" class="toc-list"></ul>
+        </div>
+        <div id="preview-content" class="preview-content">
+          <h2 id="preview-name" dir="auto" hidden></h2>
+          <p id="preview-meta" class="meta-line" dir="auto" hidden></p>
+          <p id="preview-empty" class="muted" data-i18n="preview.empty"></p>
+          <article id="preview-body" class="preview" dir="auto" hidden></article>
+          <section id="preview-refs" class="preview-refs" hidden>
+            <h3 id="preview-refs-title" class="preview-refs-title"></h3>
+            <div id="preview-refs-list" class="preview-refs-list"></div>
+          </section>
+        </div>
+        <div id="note-splitter" class="note-splitter" role="separator" aria-orientation="horizontal"
+             tabindex="0" data-i18n-title="preview.resize_note" hidden></div>
+        <section id="panel-note" class="panel-note" hidden>
+          <label id="note-pane-label" class="note-label" for="folder-note-input"></label>
+          <textarea id="folder-note-input" class="note-input" dir="auto" rows="3"></textarea>
+          <textarea id="file-note-input" class="note-input" dir="auto" rows="3" hidden></textarea>
+          <div id="note-visual" class="note-visual" hidden></div>
+        </section>
+      </aside>
 
     </main>
 
@@ -231,6 +382,15 @@
       <span class="spacer"></span>
       <span class="muted" data-i18n="web.offline_hint"></span>
     </footer>
+  </div>
+
+  <div id="spotlight" class="spotlight" hidden>
+    <div class="spotlight-box" role="dialog" aria-modal="true" aria-label="">
+      <input id="spotlight-input" type="search" autocomplete="off" dir="auto"
+             data-i18n-placeholder="spotlight.placeholder">
+      <ul id="spotlight-results" class="spotlight-results" role="listbox"></ul>
+      <p class="spotlight-hint muted small" data-i18n="spotlight.hint"></p>
+    </div>
   </div>
 
   <div id="modal-root"></div>

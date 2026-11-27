@@ -11,23 +11,26 @@ default white slab in a dark window) and the picture is centred on it.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QEvent, QSize, Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from . import i18n, theme
+from . import i18n, notifications, theme
 
 #: File suffixes the viewer opens. Everything here is decoded by Qt itself.
 IMAGE_SUFFIXES: frozenset[str] = frozenset(
@@ -129,15 +132,22 @@ class ImageViewer(QDialog):
         self.actual_button = QPushButton(self)
         self.zoom_in_button = QPushButton(self)
         self.zoom_out_button = QPushButton(self)
+        #: A picture in the viewer is a file in the vault: it can leave the app on purpose —
+        #: to disk (the original bytes, never the scaled copy on screen) or to the clipboard.
+        self.save_button = QPushButton(self)
+        self.copy_button = QPushButton(self)
         self.fit_button.clicked.connect(self.fit_to_window)
         self.actual_button.clicked.connect(self.actual_size)
         self.zoom_in_button.clicked.connect(lambda: self.step_zoom(1))
         self.zoom_out_button.clicked.connect(lambda: self.step_zoom(-1))
+        self.save_button.clicked.connect(self.save_image)
+        self.copy_button.clicked.connect(self.copy_image)
         for button in (self.fit_button, self.actual_button, self.zoom_out_button,
-                       self.zoom_in_button):
+                       self.zoom_in_button, self.save_button, self.copy_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
         layout.addLayout(buttons)
+        self._bind_shortcuts()
 
         self.buttons = QDialogButtonBox(self)
         self.buttons.addButton(QDialogButtonBox.Close)
@@ -149,6 +159,53 @@ class ImageViewer(QDialog):
         self.retranslate()
         self._redraw()
         i18n.bind(self, self.retranslate)
+
+    # ------------------------------------------------------------- save / copy
+    def _bind_shortcuts(self) -> None:
+        """Ctrl/Cmd+S saves, Ctrl/Cmd+C copies — the two actions the viewer is for."""
+        for key, slot in (
+            (QKeySequence.StandardKey.Save, self.save_image),
+            (QKeySequence.StandardKey.Copy, self.copy_image),
+        ):
+            action = QAction(self)
+            action.setShortcut(key)
+            action.triggered.connect(slot)
+            self.addAction(action)
+
+    def save_to(self, target: str) -> bool:
+        """Write the picture's *original* bytes to ``target`` (no re-encoding, no scaling)."""
+        try:
+            Path(target).write_bytes(self.data)
+            return True
+        except OSError as exc:
+            QMessageBox.warning(self, i18n.tr("image.save"), str(exc))
+            return False
+
+    def save_image(self) -> bool:
+        """Ask where the picture should go, then write it there."""
+        name = self.path.rsplit("/", 1)[-1] or "image.png"
+        suffix = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ".png"
+        target, _ = QFileDialog.getSaveFileName(
+            self,
+            i18n.tr("image.save"),
+            str(Path.home() / name),
+            "%s (*%s);;*" % (suffix.lstrip(".").upper(), suffix),
+        )
+        if not target:
+            return False
+        return self.save_to(target)
+
+    def copy_image(self) -> bool:
+        """Put the picture (source resolution, not the zoomed view) on the clipboard."""
+        if self._source is None:
+            return False
+        QGuiApplication.clipboard().setPixmap(self._source)
+        notifications.notify(
+            i18n.tr("image.copied"),
+            self.path.rsplit("/", 1)[-1],
+            tray=self._tray,
+        )
+        return True
 
     # ------------------------------------------------------------------ theme
     def apply_theme(self) -> None:
@@ -201,6 +258,8 @@ class ImageViewer(QDialog):
             self.actual_button.setEnabled(False)
             self.zoom_in_button.setEnabled(False)
             self.zoom_out_button.setEnabled(False)
+            self.save_button.setEnabled(False)
+            self.copy_button.setEnabled(False)
             return
         if self._fit:
             scaled = self._source.scaled(
@@ -265,6 +324,14 @@ class ImageViewer(QDialog):
         self.actual_button.setText(i18n.tr("image.actual"))
         self.zoom_in_button.setText(i18n.tr("image.zoom_in"))
         self.zoom_out_button.setText(i18n.tr("image.zoom_out"))
+        self.save_button.setText(i18n.tr("image.save"))
+        self.copy_button.setText(i18n.tr("image.copy"))
+        self.save_button.setToolTip(i18n.tr("image.save_hint"))
+        self.copy_button.setToolTip(i18n.tr("image.copy_hint"))
+        close = self.buttons.button(QDialogButtonBox.Close)
+        if close is not None:
+            #: Qt's own translation is not loaded for the standard buttons; the app's catalogue is.
+            close.setText(i18n.tr("web.close"))
         self.info_label.setText(self._info_text())
 
 

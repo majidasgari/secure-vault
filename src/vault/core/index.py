@@ -110,6 +110,20 @@ CREATE TABLE IF NOT EXISTS learning(
   seen INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_learning_due ON learning(due);
+CREATE TABLE IF NOT EXISTS learning_excerpts(
+  id INTEGER PRIMARY KEY,
+  path TEXT NOT NULL COLLATE NOCASE,
+  heading TEXT,
+  seal_id TEXT NOT NULL,
+  seal_enc TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  stage INTEGER NOT NULL DEFAULT 0,
+  due INTEGER NOT NULL,
+  started INTEGER NOT NULL,
+  seen INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_learning_excerpts_due ON learning_excerpts(due);
+CREATE INDEX IF NOT EXISTS idx_learning_excerpts_path ON learning_excerpts(path);
 """
 
 
@@ -538,6 +552,99 @@ class Index:
         """Drop ``file_id`` out of learning."""
         self._conn.execute("DELETE FROM learning WHERE file_id=?", (int(file_id),))
         self._conn.commit()
+
+    # ------------------------------------------------------- learning excerpts
+    #: A card made from a *passage* of a note (not the whole note). The passage is sealed: the
+    #: index is plaintext metadata, so only the schedule and the source path live here in clear.
+    def learning_excerpt_add(
+        self,
+        path: str,
+        heading: str,
+        seal_id: str,
+        seal_enc: str,
+        *,
+        stage: int,
+        due: int,
+        started: int,
+        now: int,
+    ) -> int:
+        """Insert one excerpt card and return its id."""
+        cur = self._conn.execute(
+            "INSERT INTO learning_excerpts(path, heading, seal_id, seal_enc, created, stage, due,"
+            " started, seen) VALUES(?,?,?,?,?,?,?,?,0)",
+            (normalize_logical_path(path), heading or "", seal_id, seal_enc, int(now),
+             int(stage), int(due), int(started)),
+        )
+        self._conn.commit()
+        return int(cur.lastrowid or 0)
+
+    def learning_excerpts(self) -> list[dict[str, Any]]:
+        """Every excerpt card, soonest due first."""
+        rows = self._conn.execute(
+            "SELECT * FROM learning_excerpts ORDER BY due, id"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def learning_excerpt(self, card_id: int) -> dict[str, Any] | None:
+        """One excerpt card (``None`` when it was removed)."""
+        row = self._conn.execute(
+            "SELECT * FROM learning_excerpts WHERE id=?", (int(card_id),)
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def learning_excerpt_update(
+        self, card_id: int, *, stage: int, due: int, started: int, seen: int
+    ) -> None:
+        """Advance one excerpt card's schedule."""
+        self._conn.execute(
+            "UPDATE learning_excerpts SET stage=?, due=?, started=?, seen=? WHERE id=?",
+            (int(stage), int(due), int(started), int(seen), int(card_id)),
+        )
+        self._conn.commit()
+
+    def learning_excerpt_delete(self, card_id: int) -> None:
+        """Drop one excerpt card."""
+        self._conn.execute("DELETE FROM learning_excerpts WHERE id=?", (int(card_id),))
+        self._conn.commit()
+
+    def learning_excerpts_for_path(self, path: str) -> list[dict[str, Any]]:
+        """The cards whose passage came from ``path``."""
+        rows = self._conn.execute(
+            "SELECT * FROM learning_excerpts WHERE path=? COLLATE NOCASE", (normalize_logical_path(path),)
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def learning_excerpts_move(self, old: str, new: str) -> int:
+        """Follow a rename/move: the cards point at the note where the passage now lives."""
+        old_path = normalize_logical_path(old)
+        new_path = normalize_logical_path(new)
+        cur = self._conn.execute(
+            "UPDATE learning_excerpts SET path=? WHERE path=? COLLATE NOCASE",
+            (new_path, old_path),
+        )
+        #: A folder moved takes its notes' cards with it.
+        prefix = old_path.rstrip("/") + "/"
+        rows = self._conn.execute(
+            "SELECT id, path FROM learning_excerpts WHERE path LIKE ? ESCAPE '\\'",
+            (prefix.replace("\\", "\\\\").replace("%", "\\%") + "%",),
+        ).fetchall()
+        for row in rows:
+            moved = new_path.rstrip("/") + "/" + str(row["path"])[len(prefix):]
+            self._conn.execute("UPDATE learning_excerpts SET path=? WHERE id=?", (moved, int(row["id"])))
+        self._conn.commit()
+        return int(cur.rowcount or 0) + len(rows)
+
+    def learning_excerpts_delete(self, path: str) -> int:
+        """Remove the cards of a deleted note (and, for a folder, of everything under it)."""
+        logical = normalize_logical_path(path)
+        like = logical.replace("\\", "\\\\").replace("%", "\\%").rstrip("/") + "/%"
+        cur = self._conn.execute(
+            "DELETE FROM learning_excerpts WHERE path=? COLLATE NOCASE"
+            " OR path LIKE ? ESCAPE '\\'",
+            (logical, like),
+        )
+        self._conn.commit()
+        return int(cur.rowcount or 0)
 
     def learning_records(self) -> list[dict[str, Any]]:
         """Return every learning card as the file row plus its ``stage``/``due``/``started``/``seen``.

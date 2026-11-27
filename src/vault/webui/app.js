@@ -9,6 +9,14 @@
   var TOKEN_KEY = "vault_token";
   var LANG_KEY = "vault_lang";
   var THEME_KEY = "vault_theme";
+  //: Calendar and preview are client preferences (like the theme), so they survive a restart.
+  var CALENDAR_KEY = "vault_calendar";
+  var PREVIEW_KEY = "vault_preview";
+  var FONT_KEY = "vault_font";
+  var PREVIEW_W_KEY = "vault_preview_width";
+  //: Throttle for telling the desktop shell that the user is still here (the idle timer is the
+  //: process's, not this page's).
+  var lastTouchSent = 0;
 
   var TOOLBAR_ACTIONS = [
     ["bold", "B"],
@@ -47,6 +55,33 @@
     lastActivity: Date.now(),
     selectedIndex: -1,
     editing: false,
+    //: The list view on screen ("folder", "note", …) and the row the preview is showing.
+    view: "welcome",
+    calendar: "gregorian",
+    previewOpen: true,
+    //: Text cards (a passage, not a note) — the second learning list.
+    excerpts: { due: [], upcoming: [], count: 0 },
+    //: Pinned = the third column; unpinned = a floating panel dismissed by a click outside.
+    previewPinned: true,
+    previewPath: null,
+    previewSeq: 0,
+    //: path -> vault.references result; dropped whenever anything changes on disk.
+    refCache: {},
+    //: Multi-selection for a batch delete: path -> entryRef, plus the last clicked path.
+    multi: {},
+    anchor: null,
+    suppressClick: false,
+    //: Folders the user opened in the tree (a refresh must not collapse them), and a flag that
+    //: asks the next render to scroll the current location into view.
+    treeExpanded: {},
+    revealTree: false,
+    //: The left sidebar shows one of two panes: the folder tree or every tag.
+    sidebarTab: "folders",
+    //: Pinned = it takes a column; unpinned = it floats over the content as an overlay.
+    sidebarPinned: true,
+    //: Recently opened notes, newest first ({path, ts}); persisted by the shell (or localStorage).
+    recents: [],
+    spotlight: { items: [], index: -1, timer: null },
     //: The learning cycle: `{due: [...], upcoming: [...], count}` from the last listing, plus the
     //: card currently on screen. Kept here so the note's own button can name the state.
     learning: { due: [], upcoming: [], count: 0 },
@@ -85,6 +120,9 @@
     $$("[data-i18n-title]", root || document).forEach(function (el) {
       el.setAttribute("title", t(el.getAttribute("data-i18n-title")));
     });
+    $$("[data-i18n-aria]", root || document).forEach(function (el) {
+      el.setAttribute("aria-label", t(el.getAttribute("data-i18n-aria")));
+    });
     document.title = t("web.title");
   }
 
@@ -105,6 +143,10 @@
     applyDirection();
     loadCatalogue().then(function () {
       applyI18n();
+      if (noteVisual.handle) { closeNoteVisual(); }
+      applySidebarMode();
+      syncPreviewLayout();
+      syncNotePane();
       renderTree();
       renderTagChips();
       refreshStatusBar();
@@ -118,6 +160,10 @@
     //: it where it survives a restart. The session token stays in sessionStorage on purpose.
     try { localStorage.setItem(THEME_KEY, state.theme); } catch (e) { /* ignore */ }
     applyTheme();
+    if (window.__VAULT_SHELL__ && window.vaultShell) {
+      // The native chrome (menus, dialogs, the window background) follows the same choice.
+      window.vaultShell.native("theme", { theme: state.theme });
+    }
   }
 
   function loadCatalogue() {
@@ -136,7 +182,9 @@
     // One <select> instead of a button per language: a new i18n/*.json then shows up here
     // without touching the SPA.
     var langs = (state.languages && state.languages.length) ? state.languages : [state.lang || "fa"];
-    ["#lang-select", "#lang-select-login"].forEach(function (selector) {
+    //: The desktop app's settings dialog owns the language now; the login screen keeps its own
+    //: switch (it is shown before the app, and before any settings can be opened).
+    ["#lang-select-login"].forEach(function (selector) {
       var select = $(selector);
       if (!select) { return; }
       select.textContent = "";
@@ -164,16 +212,30 @@
   function request(method, path, options) {
     options = options || {};
     var headers = {};
-    if (state.token) { headers["X-Vault-Token"] = state.token; }
+    // The token is a browser concept: the desktop shell's transport is the in-process bridge,
+    // and a custom header on a custom scheme would only invite a preflight that never answers.
+    if (state.token && !window.__VAULT_SHELL__) { headers["X-Vault-Token"] = state.token; }
     if (options.headers) {
       Object.keys(options.headers).forEach(function (k) { headers[k] = options.headers[k]; });
     }
     var body;
     if (options.body !== undefined) {
       headers["Content-Type"] = "application/json";
-      body = JSON.stringify(options.body);
+      body = options.body;
     }
-    return fetch(path, { method: method, headers: headers, body: body }).catch(function (err) {
+    if (window.__VAULT_SHELL__ && method !== "GET" && window.vaultShell) {
+      // Writes go through the QWebChannel bridge: Chromium does not deliver a POST body over
+      // a custom scheme, and the bridge is the only path into the process anyway.
+      return window.vaultShell.post(path, body, headers).catch(function (err) {
+        showStaleBanner();
+        throw err;
+      });
+    }
+    return fetch(path, {
+      method: method,
+      headers: headers,
+      body: body === undefined ? undefined : JSON.stringify(body)
+    }).catch(function (err) {
       // A dead server means this tab belongs to an earlier run of the app: say so instead of
       // showing a wall of broken images.
       showStaleBanner();
@@ -368,6 +430,153 @@
     tick();
   }
 
+  /* ---------------------------------------------------------- recents */
+  //: "Recently opened" is a UI preference, not vault content: the shell keeps it in ui.json
+  //: (its page profile is off-the-record) and a plain browser falls back to localStorage.
+  function loadRecents() {
+    if (window.__VAULT_SHELL__ && window.vaultShell) {
+      return window.vaultShell.native("get_recents").then(function (result) {
+        state.recents = ((result && result.items) || []).filter(function (item) {
+          return item && typeof item.path === "string" && item.path;
+        });
+        return state.recents;
+      }).catch(function () { state.recents = []; return state.recents; });
+    }
+    try {
+      state.recents = JSON.parse(localStorage.getItem("vault_recents") || "[]")
+        .filter(function (item) { return item && typeof item.path === "string" && item.path; });
+    } catch (e) { state.recents = []; }
+    return Promise.resolve(state.recents);
+  }
+
+  function saveRecents() {
+    if (window.__VAULT_SHELL__ && window.vaultShell) {
+      try { window.vaultShell.native("recents", { items: state.recents }); } catch (e) { /* ignore */ }
+      return;
+    }
+    try { localStorage.setItem("vault_recents", JSON.stringify(state.recents)); } catch (e) { /* ignore */ }
+  }
+
+  function rememberRecent(path) {
+    if (!path) { return; }
+    state.recents = [{ path: path, ts: Date.now() }].concat(
+      state.recents.filter(function (item) { return item.path !== path; })
+    ).slice(0, 30);
+    saveRecents();
+  }
+
+  function renderRecents() {
+    var list = $("#recents-list");
+    if (!list) { return; }
+    list.textContent = "";
+    var items = state.recents || [];
+    var empty = $("#recents-empty");
+    if (empty) { empty.hidden = items.length > 0; }
+    items.forEach(function (item) {
+      var li = document.createElement("li");
+      li.className = "note-row file-row";
+      li.__entry = { path: item.path, name: item.path.split("/").pop(), sensitivity: "normal" };
+      var icon = document.createElement("span");
+      icon.className = "row-emoji";
+      icon.textContent = "📄";
+      var name = document.createElement("span");
+      name.className = "col-name";
+      name.textContent = displayName({ path: item.path });
+      alignTitle(name, name.textContent);
+      var when = document.createElement("span");
+      when.className = "meta col-date";
+      when.dir = "ltr";
+      when.textContent = formatDate(item.ts);
+      var where = document.createElement("span");
+      where.className = "meta recent-path col-note";
+      where.dir = "auto";
+      where.textContent = item.path;
+      li.appendChild(icon);
+      li.appendChild(name);
+      li.appendChild(when);
+      li.appendChild(where);
+      li.addEventListener("click", function (ev) { rowClicked(li, item.path, ev); });
+      li.addEventListener("dblclick", function () { navigateNote(item.path); });
+      list.appendChild(li);
+    });
+  }
+
+  function showRecents() {
+    renderRecents();
+    showView("recents");
+    refreshStatusBar();
+  }
+
+  /* --------------------------------------------------------- spotlight */
+  //: Ctrl/Cmd+K: a small search over the whole vault, the way Spotlight works.
+  function openSpotlight() {
+    var box = $("#spotlight");
+    if (!box) { return; }
+    box.hidden = false;
+    var input = $("#spotlight-input");
+    if (input) { input.value = ""; }
+    renderSpotlightResults([]);
+    window.setTimeout(function () { if (input) { input.focus(); } }, 0);
+  }
+
+  function closeSpotlight() {
+    var box = $("#spotlight");
+    if (box) { box.hidden = true; }
+    if (state.spotlight.timer) { window.clearTimeout(state.spotlight.timer); state.spotlight.timer = null; }
+    state.spotlight.items = [];
+    state.spotlight.index = -1;
+  }
+
+  function renderSpotlightResults(items) {
+    state.spotlight.items = items || [];
+    if (state.spotlight.index < 0 || state.spotlight.index >= state.spotlight.items.length) {
+      state.spotlight.index = state.spotlight.items.length ? 0 : -1;
+    }
+    var list = $("#spotlight-results");
+    if (!list) { return; }
+    list.textContent = "";
+    if (!state.spotlight.items.length) {
+      var none = document.createElement("li");
+      none.className = "muted small";
+      none.textContent = t("spotlight.no_results");
+      list.appendChild(none);
+      return;
+    }
+    state.spotlight.items.forEach(function (hit, index) {
+      var path = hit.logical_path || hit.path || "";
+      var li = document.createElement("li");
+      li.className = index === state.spotlight.index ? "active" : "";
+      var name = document.createElement("span");
+      name.className = "spotlight-name";
+      name.dir = "auto";
+      name.textContent = displayName({ path: path, name: hit.name });
+      var where = document.createElement("span");
+      where.className = "spotlight-path";
+      where.dir = "auto";
+      where.textContent = path;
+      li.appendChild(name);
+      li.appendChild(where);
+      li.addEventListener("click", function () { closeSpotlight(); navigateNote("/" + path.replace(/^\/+/, "")); });
+      list.appendChild(li);
+    });
+    var active = list.querySelector("li.active");
+    if (active && active.scrollIntoView) {
+      try { active.scrollIntoView({ block: "nearest" }); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function spotlightSearch(query) {
+    var needle = String(query || "").trim();
+    if (!needle) { renderSpotlightResults([]); return; }
+    call("vault.search_filenames", { query: needle, limit: 12 }).then(function (result) {
+      var hits = (result && result.results) || [];
+      if (hits.length) { renderSpotlightResults(hits); return null; }
+      return call("vault.search_text", { query: needle, limit: 12 }).then(function (byText) {
+        renderSpotlightResults((byText && byText.results) || []);
+      });
+    }).catch(function () { renderSpotlightResults([]); });
+  }
+
   function enterApp() {
     return loadSession().then(function () {
       showApp();
@@ -381,8 +590,36 @@
     }).then(function () {
       connectEvents();
       startAutoLock();
-      applyRoute();
+      //: A fresh start shows the recently opened notes; with no history it lands inside the
+      //: first folder instead of an empty root. A hash route (a note, a tag, a folder) always
+      //: wins, and the hashchange handler does the loading, so there is no double load.
+      var hash = window.location.hash || "";
+      var fresh = !hash || hash === "#" || hash === "#/" || hash === "#/folder/";
+      if (!fresh) { return applyRoute(); }
+      return loadRecents().then(function () {
+        if (state.recents.length) { showRecents(); return; }
+        var first = firstFolderPath();
+        if (first && first !== "/" && hash !== "#/folder" + first) {
+          state.revealTree = true;
+          window.location.hash = "#/folder" + first;
+          return;
+        }
+        return applyRoute();
+      });
     });
+  }
+
+  //: The tree's first folder (the list is already path-sorted by the API).
+  function firstFolderPath() {
+    var found = "";
+    function walk(nodes) {
+      (nodes || []).forEach(function (node) {
+        if (found || !node.is_dir) { return; }
+        found = node.path;
+      });
+    }
+    walk(state.index.tree);
+    return found;
   }
 
   function loadSession() {
@@ -416,21 +653,44 @@
     }).catch(function () { /* metadata may be unavailable mid-lock */ });
   }
 
+  //: Where the user is: the open note (its folder, and the note itself) or the current folder.
+  //: The tree reveals this path: every ancestor expands and the folder is marked.
+  function currentLocation() {
+    if (state.file && (state.view === "note" || state.view === "edit")) {
+      var path = String(state.file.path || "");
+      return { folder: path.split("/").slice(0, -1).join("/") || "/", file: path };
+    }
+    return { folder: state.cwd || "/", file: null };
+  }
+
+  function isAncestorOf(ancestor, child) {
+    if (ancestor === "/" || ancestor === "") { return true; }
+    return child === ancestor || String(child).indexOf(ancestor + "/") === 0;
+  }
+
   function renderTree() {
     var tree = $("#folder-tree");
     tree.textContent = "";
-    var filter = $("#filter-input").value.trim().toLowerCase();
     state.index.tree.forEach(function (node) {
-      if (node.is_dir) { tree.appendChild(buildTreeRow(node, filter)); }
+      if (node.is_dir) { tree.appendChild(buildTreeRow(node)); }
     });
+    if (state.revealTree) {
+      state.revealTree = false;
+      //: The tree can be a long scroll; the current folder must be visible after a jump.
+      var row = tree.querySelector(".tree-row.selected") || tree.querySelector(".tree-file.current");
+      if (row && row.scrollIntoView) {
+        try { row.scrollIntoView({ block: "nearest" }); } catch (e) { /* older engines */ }
+      }
+    }
   }
 
-  function buildTreeRow(node, filter) {
+  function buildTreeRow(node) {
+    var location = currentLocation();
     var li = document.createElement("li");
-    li.className = "tree-row" + (node.path === state.cwd ? " selected" : "");
+    li.className = "tree-row" + (node.path === location.folder ? " selected" : "");
+    if (node.path === location.folder) { li.setAttribute("aria-current", "true"); }
     var caret = document.createElement("span");
     caret.className = "caret";
-    caret.textContent = "▸";
     var label = document.createElement("span");
     label.className = "tree-name";
     label.dir = "auto";
@@ -446,22 +706,53 @@
     //: The tree is the only place a top-level folder (a child of `/`) is listed without the
     //: centre pane, so it needs the same row actions the notebook list has.
     li.appendChild(rowActions(node));
+    var dirs = (node.children || []).filter(function (child) { return child.is_dir; });
+    var childList = null;
+    //: Open when the user opened it, or when it is on the path to the current location.
+    var open = !!state.treeExpanded[node.path] ||
+      isAncestorOf(node.path, location.file || location.folder);
+    //: A folder with no subfolders still needs a child list when it holds the open note: that is
+    //: where the note's row goes.
+    var holdsOpenNote = !!(location.file && location.folder === node.path);
+    if (dirs.length || holdsOpenNote) {
+      childList = document.createElement("ul");
+      childList.className = "tree-children";
+      childList.hidden = !open;
+      dirs.forEach(function (child) { childList.appendChild(buildTreeRow(child)); });
+    }
+    caret.textContent = childList && open ? "▾" : "▸";
+    if (childList) { caret.classList.toggle("has-children", true); }
     li.addEventListener("click", function (ev) {
-      if (ev.target === caret) {
-        caret.textContent = caret.textContent === "▸" ? "▾" : "▸";
-        if (childList) { childList.hidden = !childList.hidden; }
+      if (ev.target === caret && childList) {
+        var opening = childList.hidden;
+        childList.hidden = !opening;
+        caret.textContent = opening ? "▾" : "▸";
+        state.treeExpanded[node.path] = opening;
         return;
       }
       navigateFolder(node.path);
     });
     bindRowMenu(li, node);
-    var childList = null;
-    var dirs = (node.children || []).filter(function (child) { return child.is_dir; });
-    if (dirs.length) {
-      childList = document.createElement("ul");
-      childList.className = "tree-children";
-      childList.hidden = true;
-      dirs.forEach(function (child) { childList.appendChild(buildTreeRow(child, filter)); });
+    //: The open note itself, under its folder: the tree then shows the whole path, not just the
+    //: folder. It is a row like any other (it navigates to the note), marked as the current one.
+    if (childList && holdsOpenNote) {
+      var fileRow = document.createElement("li");
+      fileRow.className = "tree-row tree-file current";
+      fileRow.setAttribute("aria-current", "page");
+      var fileIcon = document.createElement("span");
+      fileIcon.className = "row-emoji";
+      fileIcon.textContent = "📄";
+      var fileName = document.createElement("span");
+      fileName.className = "tree-name";
+      fileName.dir = "auto";
+      fileName.textContent = displayName({ name: state.file.name, path: location.file });
+      fileRow.appendChild(fileIcon);
+      fileRow.appendChild(fileName);
+      fileRow.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        navigateNote(location.file);
+      });
+      childList.appendChild(fileRow);
     }
     var wrapper = document.createElement("div");
     wrapper.appendChild(li);
@@ -472,97 +763,182 @@
     return box;
   }
 
-  //: How many tags the sidebar shows before deferring to the tag browser.
-  var TAG_PREVIEW = 8;
-
   function sortedTags() {
     return (state.index.tags || []).slice().sort(function (a, b) {
       return (b.count || 0) - (a.count || 0) || String(a.name).localeCompare(String(b.name));
     });
   }
 
-  function tagChip(tag, withCount) {
-    var chip = document.createElement("button");
-    chip.type = "button";
-    chip.className = "chip";
-    chip.dir = "auto";
-    chip.textContent = withCount ? (tag.name + " " + tag.count) : tag.name;
-    chip.title = t("web.tag_heading", { tag: tag.name });
-    chip.addEventListener("click", function () { openTag(tag.name); });
-    return chip;
-  }
-
+  //: The tags tab lists *every* tag (the old dialog is gone): a filter box on top, then one row
+  //: per tag with the name on one side and the count in its own aligned column.
   function renderTagChips() {
-    var box = $("#tag-chips");
-    if (!box) { return; }
-    box.textContent = "";
-    var tags = sortedTags();
+    var list = $("#tag-list");
+    if (!list) { return; }
+    var search = $("#tag-search");
+    var needle = search ? search.value.trim().toLowerCase() : "";
+    var tags = sortedTags().filter(function (tag) {
+      return !needle || String(tag.name).toLowerCase().indexOf(needle) >= 0;
+    });
+    list.textContent = "";
+    var badge = $("#tags-tab-count");
+    if (badge) {
+      var total = sortedTags().length;
+      badge.textContent = total ? String(total) : "";
+      badge.hidden = !total;
+    }
     if (!tags.length) {
-      var empty = document.createElement("p");
+      var empty = document.createElement("li");
       empty.className = "muted small";
       empty.textContent = t("web.tags_empty");
-      box.appendChild(empty);
+      list.appendChild(empty);
       return;
     }
-    // Dumping every tag into the sidebar stops working past a few dozen, so only the most used
-    // ones stay visible and the rest open in a searchable browser.
-    tags.slice(0, TAG_PREVIEW).forEach(function (tag) { box.appendChild(tagChip(tag, true)); });
-    if (tags.length > TAG_PREVIEW) {
-      var more = document.createElement("button");
-      more.type = "button";
-      more.className = "chip more";
-      more.id = "btn-all-tags";
-      more.textContent = t("web.all_tags", { count: tags.length });
-      more.addEventListener("click", showTagBrowser);
-      box.appendChild(more);
+    tags.forEach(function (tag) {
+      var li = document.createElement("li");
+      li.className = "tag-row";
+      li.title = t("web.tag_heading", { tag: tag.name });
+      var name = document.createElement("span");
+      name.className = "tag-name";
+      name.dir = "auto";
+      name.textContent = tag.name;
+      var count = document.createElement("span");
+      count.className = "tag-count";
+      count.textContent = String(tag.count || 0);
+      li.appendChild(name);
+      li.appendChild(count);
+      li.addEventListener("click", function () { openTag(tag.name); });
+      list.appendChild(li);
+    });
+  }
+
+  function applySidebarMode() {
+    var layout = $(".layout");
+    if (!layout) { return; }
+    layout.classList.toggle("sidebar-unpinned", !state.sidebarPinned);
+    document.body.classList.toggle("sidebar-unpinned", !state.sidebarPinned);
+    var pin = $("#btn-pin-sidebar");
+    if (pin) {
+      pin.setAttribute("aria-checked", state.sidebarPinned ? "true" : "false");
+      pin.setAttribute("title", t(state.sidebarPinned ? "web.sidebar_unpin" : "web.sidebar_pin"));
+      pin.classList.toggle("active", !state.sidebarPinned);
     }
   }
 
-  function showTagBrowser() {
-    var modal = buildModal(t("web.tags_heading"));
-    openModal(modal.root);
-    var filter = document.createElement("input");
-    filter.type = "search";
-    filter.dir = "auto";
-    filter.placeholder = t("web.tag_filter");
-    modal.body.appendChild(filter);
-    var list = document.createElement("ul");
-    list.className = "tag-list";
-    modal.body.appendChild(list);
-    var close = document.createElement("button");
-    close.type = "button";
-    close.textContent = t("web.close");
-    modal.actions.appendChild(close);
-    close.addEventListener("click", function () { modal.root.remove(); });
-    var tags = sortedTags();
-    function draw(needle) {
-      list.textContent = "";
-      var shown = 0;
-      tags.forEach(function (tag) {
-        if (needle && tag.name.toLowerCase().indexOf(needle) < 0) { return; }
-        shown += 1;
-        var li = document.createElement("li");
-        var name = document.createElement("span");
-        name.dir = "auto";
-        name.textContent = tag.name;
-        var count = document.createElement("span");
-        count.className = "tree-count";
-        count.textContent = String(tag.count || 0);
-        li.appendChild(name);
-        li.appendChild(count);
-        li.addEventListener("click", function () { modal.root.remove(); openTag(tag.name); });
-        list.appendChild(li);
-      });
-      if (!shown) {
-        var none = document.createElement("li");
-        none.className = "muted";
-        none.textContent = t("web.tags_empty");
-        list.appendChild(none);
-      }
+  function setSidebarPinned(pinned) {
+    state.sidebarPinned = !!pinned;
+    try {
+      localStorage.setItem("vault_sidebar_pinned", state.sidebarPinned ? "1" : "0");
+    } catch (e) { /* ignore */ }
+    applySidebarMode();
+    if (state.sidebarPinned) { closeMobilePanels(); }
+    else { openMobile("#panel-left"); }
+    tellShellPreview();
+  }
+
+  /** Paint the preview's pin: docked (a grid column) or floating over the centre. */
+  function applyPreviewMode() {
+    var layout = $(".layout");
+    if (!layout) { return; }
+    var floating = !state.previewPinned;
+    layout.classList.toggle("preview-unpinned", floating);
+    document.body.classList.toggle("preview-unpinned", floating);
+    var pin = $("#btn-pin-preview");
+    if (pin) {
+      pin.setAttribute("aria-checked", state.previewPinned ? "true" : "false");
+      var label = t(state.previewPinned ? "preview.unpin" : "preview.pin");
+      pin.setAttribute("title", label);
+      pin.setAttribute("aria-label", label);
+      pin.classList.toggle("active", floating);
     }
-    filter.addEventListener("input", function () { draw(filter.value.trim().toLowerCase()); });
-    draw("");
-    window.setTimeout(function () { filter.focus(); }, 0);
+  }
+
+  function setPreviewPinned(pinned) {
+    state.previewPinned = !!pinned;
+    try {
+      localStorage.setItem("vault_preview_pinned", state.previewPinned ? "1" : "0");
+    } catch (e) { /* ignore */ }
+    //: Floating means "show it now": an unpinned preview that is closed would be a surprise.
+    if (!state.previewPinned && !state.previewOpen) { state.previewOpen = true; }
+    applyPreviewMode();
+    syncPreviewLayout();
+    tellShellPreview();
+  }
+
+  function setSidebarTab(name) {
+    state.sidebarTab = name === "tags" || name === "search" ? name : "folders";
+    var panes = { folders: $("#pane-folders"), tags: $("#pane-tags"), search: $("#pane-search") };
+    var tabs = { folders: $("#tab-folders"), tags: $("#tab-tags"), search: $("#tab-search") };
+    Object.keys(panes).forEach(function (key) {
+      if (panes[key]) { panes[key].hidden = state.sidebarTab !== key; }
+      if (tabs[key]) {
+        tabs[key].classList.toggle("active", state.sidebarTab === key);
+        tabs[key].setAttribute("aria-selected", state.sidebarTab === key ? "true" : "false");
+      }
+    });
+    try { localStorage.setItem("vault_sidebar_tab", state.sidebarTab); } catch (e) { /* ignore */ }
+    if (state.sidebarTab === "tags") { renderTagChips(); }
+    if (state.sidebarTab === "search") {
+      //: Focus the box, so Ctrl+F lands where the caret belongs.
+      var box = $("#global-search");
+      if (box) { window.setTimeout(function () { box.focus(); }, 0); }
+    }
+  }
+
+  function focusSearchTab() {
+    setSidebarTab("search");
+    if (state.sidebarPinned === false) { openMobile("#panel-left"); }
+  }
+
+  //: The two dropdown menus (the app menu in the header and the "new" menu in the tree) behave
+  //: the same: one open at a time, closed by a click elsewhere or Escape.
+  function closeMenus() {
+    ["#app-menu", "#new-menu", "#note-menu"].forEach(function (selector) {
+      var menu = $(selector);
+      if (menu && !menu.hidden) { menu.hidden = true; }
+    });
+    $$("[aria-expanded='true']").forEach(function (button) {
+      if (button.id === "btn-app-menu" || button.id === "btn-new-menu" || button.id === "btn-note-menu") {
+        button.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
+
+  function toggleMenu(menuSelector, buttonSelector) {
+    var menu = $(menuSelector);
+    var button = $(buttonSelector);
+    if (!menu || !button) { return; }
+    var open = menu.hidden;
+    closeMenus();
+    menu.hidden = !open;
+    button.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  //: Everything the app can do from the header: the native menu bar moved into this dropdown.
+  function runAppMenu(action) {
+    closeMenus();
+    if (action === "new_note") { askNewNote(); return; }
+    if (action === "new_folder") { askNewFolder(); return; }
+    if (action === "recents") { showRecents(); return; }
+    if (action === "spotlight") { openSpotlight(); return; }
+    if (action === "search") { focusSearchTab(); return; }
+    if (action === "refresh") { webRefresh(); return; }
+    if (!window.__VAULT_SHELL__ || !window.vaultShell) {
+      showToast(t("web.native_only"), "warn");
+      return;
+    }
+    var nativeName = {
+      new_credential: "new_credential", new_card: "new_card",
+      import: "import", settings: "settings", verify: "verify", semantic: "semantic",
+      sync: "sync", conflicts: "conflicts", lock: "lock", log: "log", about: "about", quit: "quit"
+    }[action];
+    if (nativeName) { window.vaultShell.native(nativeName); }
+  }
+
+  function webRefresh() {
+    loadIndex().catch(function () { return null; });
+    if (state.view === "folder") { return loadFolder(state.cwd); }
+    if (state.view === "note" && state.file) { return call("vault.read_file", { path: state.file.path }).then(showNoteResult); }
+    return Promise.resolve();
   }
 
   function openTag(tag) {
@@ -582,8 +958,9 @@
         // notes-list rows reuse .note-row, which is what carries cursor: pointer + hover.
         li.className = "note-row";
         var name = document.createElement("span");
-        name.dir = "auto";
-        name.textContent = entry.name || String(entry.logical_path).split("/").pop();
+        name.textContent = displayName(entry);
+        alignTitle(name, name.textContent);
+        name.title = entry.name || entry.logical_path;
         var emoji = emojiSpan(entry);
         if (emoji) { li.appendChild(emoji); }
         li.appendChild(name);
@@ -594,12 +971,16 @@
         li.appendChild(path);
         li.appendChild(rowActions(entry));
         li.title = t("menu.open");
-        li.addEventListener("click", function () { navigateNote(entry.logical_path || entry.path); });
-        attachImagePreview(li, entryRef(entry));
+        li.addEventListener("click", function (ev) {
+          rowClicked(li, entry.logical_path || entry.path, ev);
+        });
+        li.addEventListener("dblclick", function () { navigateNote(entry.logical_path || entry.path); });
+        li.__entry = entryRef(entry);
         bindRowMenu(li, entry);
         list.appendChild(li);
       });
       showView("tag");
+      restorePreviewAfterRender();
     }).catch(function (err) { showToast(errorText(err), "error"); }).then(popBusy);
   }
 
@@ -629,12 +1010,21 @@
   }
 
   /* -------------------------------------------------------------- routing */
+  //: The native "new note" needs the folder the user is currently in, and only the page knows it.
+  function tellShellFolder(path) {
+    if (window.__VAULT_SHELL__ && window.vaultShell) {
+      try { window.vaultShell.native("folder", { path: path || "/" }); } catch (e) { /* ignore */ }
+    }
+  }
+
   function navigateFolder(path) {
+    state.revealTree = true;
     closeMobilePanels();
     window.location.hash = "#/folder" + (path === "/" ? "/" : path);
   }
 
   function navigateNote(path) {
+    state.revealTree = true;
     window.location.hash = "#/note" + path;
   }
 
@@ -669,8 +1059,17 @@
   var DAY_MS = 24 * 60 * 60 * 1000;
 
   function refreshLearning() {
-    return call("vault.learning_list", {}).then(function (result) {
+    var notes = call("vault.learning_list", {}).then(function (result) {
       state.learning = result || { due: [], upcoming: [], count: 0 };
+    });
+    //: Text cards are a second list (a passage, not a note). The call needs the vault open and
+    //: is best-effort: a locked/short session simply has none.
+    var excerpts = call("vault.learning_excerpts", {}).then(function (result) {
+      state.excerpts = result || { due: [], upcoming: [], count: 0 };
+    }).catch(function () {
+      state.excerpts = { due: [], upcoming: [], count: 0 };
+    });
+    return Promise.all([notes, excerpts]).then(function () {
       renderLearnBadge();
       return state.learning;
     });
@@ -678,7 +1077,8 @@
 
   function renderLearnBadge() {
     //: One number, the cards waiting today: the sidebar entry is a reminder, not a report.
-    var count = (state.learning && state.learning.due) ? state.learning.due.length : 0;
+    var count = ((state.learning && state.learning.due) ? state.learning.due.length : 0) +
+      ((state.excerpts && state.excerpts.due) ? state.excerpts.due.length : 0);
     var badge = $("#learn-count");
     if (badge) {
       badge.textContent = count ? String(count) : "";
@@ -731,9 +1131,12 @@
     var data = state.learning || { due: [], upcoming: [] };
     var due = data.due || [];
     var upcoming = data.upcoming || [];
-    $("#learn-status").textContent = due.length
-      ? t("learn.status_due", { count: due.length })
+    var excerptDue = (state.excerpts && state.excerpts.due) ? state.excerpts.due.length : 0;
+    var totalDue = due.length + excerptDue;
+    $("#learn-status").textContent = totalDue
+      ? t("learn.status_due", { count: totalDue })
       : t("learn.status_empty");
+    renderExcerptCards();
     renderLearnRows($("#learn-due"), due, true);
     renderLearnRows($("#learn-upcoming"), upcoming, false);
     $("#learn-due-empty").hidden = due.length > 0;
@@ -755,9 +1158,238 @@
       meta.textContent = isDue ? dueLabel(card) : nextLabel(card);
       li.appendChild(name);
       li.appendChild(meta);
-      li.addEventListener("click", function () { showLearnCard(card); });
+      li.addEventListener("click", function () {
+        showLearnCard(card);
+        openLearnReader(card);
+      });
       list.appendChild(li);
     });
+  }
+
+  /**
+   * The text cards: a passage of a note, shown as it was selected.
+   *
+   * They are deliberately not merged into the note cards: one note can contribute several
+   * passages, and each has its own schedule. «دیده شد» advances only that card; removing it
+   * leaves the note alone.
+   */
+  function renderExcerptCards() {
+    var list = $("#learn-excerpts");
+    if (!list) { return; }
+    var data = state.excerpts || { due: [], upcoming: [] };
+    var due = data.due || [];
+    var upcoming = data.upcoming || [];
+    var cards = due.concat(upcoming);
+    var empty = $("#learn-excerpts-empty");
+    if (empty) { empty.hidden = cards.length > 0; }
+    list.textContent = "";
+    cards.forEach(function (card) {
+      var isDue = due.indexOf(card) >= 0;
+      var li = document.createElement("li");
+      li.className = "excerpt-card";
+      var text = document.createElement("p");
+      text.className = "excerpt-text";
+      text.dir = blockDir(card.text || card.heading || "");
+      text.textContent = card.text || t("learn.excerpt_empty");
+      var meta = document.createElement("p");
+      meta.className = "meta excerpt-source";
+      var parts = [t("learn.excerpt_from", { name: displayName({ name: card.name }) })];
+      if (card.heading) { parts.push(t("learn.excerpt_section", { heading: card.heading })); }
+      parts.push(isDue ? dueLabel(card) : nextLabel(card));
+      meta.textContent = parts.join(" · ");
+      meta.dir = "auto";
+      //: The same four answers a note card has: «خوندم»، «از اول»، «باز کردن یادداشت»,
+      //: «خروج از یادگیری» — a text card is a card, just a smaller piece of the note.
+      var actions = document.createElement("div");
+      actions.className = "excerpt-actions";
+      var seen = document.createElement("button");
+      seen.type = "button";
+      seen.className = "primary excerpt-seen";
+      seen.textContent = t("learn.seen");
+      seen.addEventListener("click", function () { reviewExcerpt(card.id, "seen"); });
+      actions.appendChild(seen);
+      var reset = document.createElement("button");
+      reset.type = "button";
+      reset.className = "ghost excerpt-reset";
+      reset.textContent = t("learn.reset");
+      reset.addEventListener("click", function () { reviewExcerpt(card.id, "reset"); });
+      actions.appendChild(reset);
+      var open = document.createElement("button");
+      open.type = "button";
+      open.className = "ghost excerpt-open";
+      open.textContent = t("learn.open_note");
+      open.addEventListener("click", function () {
+        navigateNote("/" + String(card.path || "").replace(/^\/+/, ""));
+      });
+      actions.appendChild(open);
+      var stop = document.createElement("button");
+      stop.type = "button";
+      stop.className = "danger ghost excerpt-stop";
+      stop.textContent = t("learn.stop");
+      stop.addEventListener("click", function () { reviewExcerpt(card.id, "stop"); });
+      actions.appendChild(stop);
+      li.appendChild(text);
+      li.appendChild(meta);
+      li.appendChild(actions);
+      li.addEventListener("click", function (ev) {
+        if (ev.target && ev.target.closest && ev.target.closest("button")) { return; }
+        openLearnReader(card);
+      });
+      list.appendChild(li);
+    });
+  }
+
+  /**
+   * Read a card from the learning page: the note itself, in a dialog.
+   *
+   * A text card is a passage, so the dialog also scrolls to its section; a note card is the whole
+   * note. «خوندم» is right there, so reading and reviewing are one gesture.
+   */
+  function openLearnReader(card) {
+    if (!card || !card.path) { return; }
+    var title = ((card.emoji ? card.emoji + " " : "") + (card.name || "")).trim();
+    var modal = buildModal(title);
+    var meta = document.createElement("p");
+    meta.className = "meta-line reader-meta";
+    meta.dir = "auto";
+    if (card.kind === "excerpt" && card.heading) {
+      meta.textContent = t("learn.excerpt_section", { heading: card.heading });
+    } else {
+      meta.textContent = String(card.path || "").replace(/^\/+/, "");
+    }
+    var article = document.createElement("article");
+    article.className = "preview learn-reader";
+    article.textContent = t("preview.loading");
+    modal.body.appendChild(meta);
+    modal.body.appendChild(article);
+    var seen = document.createElement("button");
+    seen.type = "button";
+    seen.className = "primary";
+    seen.textContent = t("learn.seen");
+    seen.addEventListener("click", function () {
+      if (card.kind === "excerpt") {
+        reviewExcerpt(card.id, "seen");
+      } else {
+        state.learnCard = card;
+        markLearnSeen();
+      }
+      closeModal(modal.root);
+    });
+    modal.actions.appendChild(seen);
+    addCloseButton(modal);
+    openModal(modal.root);
+    call("vault.read_file", { path: card.path }).then(function (result) {
+      var content = String(result.content || "");
+      article.dir = blockDir(content);
+      article.innerHTML = renderMarkdown(content, card.path);
+      hydrateCodeBlocks(article);
+      hydrateImages(article);
+      bindImageActions(article);
+      if (card.heading) {
+        var heading = card.heading.trim();
+        var target = null;
+        $$("h1,h2,h3,h4,h5,h6", article).forEach(function (node) {
+          if (!target && (node.textContent || "").trim() === heading) { target = node; }
+        });
+        if (target) {
+          window.setTimeout(function () {
+            try { target.scrollIntoView({ block: "start" }); } catch (e) { /* older engines */ }
+          }, 60);
+        }
+      }
+    }).catch(function (err) {
+      article.textContent = errorText(err);
+    });
+  }
+
+  function reviewExcerpt(cardId, action) {
+    var methods = {
+      seen: "vault.learning_excerpt_seen",
+      reset: "vault.learning_excerpt_reset",
+      stop: "vault.learning_excerpt_stop"
+    };
+    var label = { seen: "learn.seen", reset: "learn.reset", stop: "learn.stop" }[action] || "learn.seen";
+    call(methods[action] || methods.seen, { id: Number(cardId) }).then(function () {
+      return refreshLearning();
+    }).then(function () {
+      renderLearn();
+      showToast(t(label), "ok");
+    }).catch(function (err) { showToast(errorText(err), "error"); });
+  }
+
+  /* ----------------------------------------------- a passage as a learning card */
+  //: Selecting text in a note offers one action: make a card of exactly that passage.
+  var excerptBubble = null;
+
+  function hideExcerptBubble() {
+    if (excerptBubble && excerptBubble.parentNode) { excerptBubble.parentNode.removeChild(excerptBubble); }
+    excerptBubble = null;
+  }
+
+  function noteSelection() {
+    if (state.view !== "note" || !state.file) { return null; }
+    var body = $("#note-body");
+    var selection = window.getSelection ? window.getSelection() : null;
+    if (!body || !selection || selection.isCollapsed || !selection.rangeCount) { return null; }
+    var range = selection.getRangeAt(0);
+    if (!body.contains(range.commonAncestorContainer)) { return null; }
+    var text = String(selection.toString() || "").trim();
+    if (text.length < 4) { return null; }
+    return { text: text, range: range };
+  }
+
+  function headingForRange(range) {
+    var body = $("#note-body");
+    if (!body || !range) { return ""; }
+    var best = "";
+    $$("h1,h2,h3,h4,h5,h6", body).forEach(function (head) {
+      if (head === range.startContainer || head.contains(range.startContainer)) {
+        best = (head.textContent || "").trim();
+      } else if (head.compareDocumentPosition(range.startContainer) & 4) {
+        best = (head.textContent || "").trim();
+      }
+    });
+    return best;
+  }
+
+  function showExcerptBubble() {
+    var picked = noteSelection();
+    if (!picked) { hideExcerptBubble(); return; }
+    var rect = picked.range.getBoundingClientRect();
+    if (!rect || (!rect.width && !rect.height)) { hideExcerptBubble(); return; }
+    if (!excerptBubble) {
+      excerptBubble = document.createElement("button");
+      excerptBubble.type = "button";
+      excerptBubble.className = "selection-action";
+      //: Keeping the selection while the button is pressed is the whole trick: a mousedown
+      //: elsewhere collapses it and the click would have nothing to add.
+      excerptBubble.addEventListener("mousedown", function (ev) { ev.preventDefault(); });
+      excerptBubble.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        var current = noteSelection();
+        if (!current) { hideExcerptBubble(); return; }
+        addExcerpt(current.text, headingForRange(current.range));
+        hideExcerptBubble();
+      });
+      document.body.appendChild(excerptBubble);
+    }
+    excerptBubble.textContent = "🎓 " + t("learn.excerpt_add");
+    excerptBubble.style.top = Math.max(8, Math.round(rect.top) - 42) + "px";
+    excerptBubble.style.left =
+      Math.max(8, Math.min(window.innerWidth - 240, Math.round(rect.left))) + "px";
+  }
+
+  function addExcerpt(text, heading) {
+    if (!state.file) { return; }
+    call("vault.learning_excerpt_add", {
+      path: state.file.path,
+      text: String(text || ""),
+      heading: String(heading || "")
+    }).then(function () {
+      showToast(t("learn.excerpt_added"), "ok");
+      refreshLearning();
+    }).catch(function (err) { showToast(errorText(err), "error"); });
   }
 
   function showLearnCard(card) {
@@ -887,19 +1519,28 @@
   function loadFolder(path) {
     state.cwd = path || "/";
     state.editing = false;
+    tellShellFolder(state.cwd);
     return call("vault.list_folder", { path: state.cwd }).then(function (result) {
       renderBreadcrumbs($("#folder-crumbs"), state.cwd, navigateFolder);
       renderTree();
-      renderFileList(result.entries);
       renderFolderView(result.entries);
       if (result.note !== undefined && result.note !== null) {
         $("#folder-note-input") && ($("#folder-note-input").value = result.note);
       }
       showView("folder");
+      restorePreviewAfterRender();
       refreshStatusBar();
     }).catch(function (err) {
       showToast(errorText(err), "error");
     });
+  }
+
+  //: The breadcrumb is one line that scrolls: after a render it shows the *end* of the path (the
+  //: current file), not "ریشه". The wheel over it scrolls it sideways, without a scrollbar.
+  function scrollBreadcrumbsToEnd(nav) {
+    if (!nav) { return; }
+    var rtl = document.documentElement.dir === "rtl";
+    nav.scrollLeft = rtl ? -nav.scrollWidth : nav.scrollWidth;
   }
 
   function renderBreadcrumbs(nav, path, handler, options) {
@@ -940,16 +1581,7 @@
       }
       nav.appendChild(btn);
     });
-  }
-
-  function renderFileList(entries) {
-    // The sidebar no longer repeats the folder's files: the centre view is the single list, with
-    // dates and full names. Only the filtered model is kept so arrow keys have something to walk.
-    var filter = $("#filter-input").value.trim().toLowerCase();
-    state.files = entries.filter(function (e) {
-      return !e.is_dir && (!filter || e.name.toLowerCase().indexOf(filter) >= 0);
-    });
-    state.selectedIndex = -1;
+    window.setTimeout(function () { scrollBreadcrumbsToEnd(nav); }, 0);
   }
 
   function subtreeNoteCounts() {
@@ -1020,7 +1652,11 @@
       name: entry.name || String(path).split("/").pop(),
       is_dir: !!entry.is_dir,
       sensitivity: entry.sensitivity || "normal",
-      tags: entry.tags || []
+      tags: entry.tags || [],
+      //: Carried for the preview's meta line (a search hit has no mtime, a folder row does).
+      mtime: entry.mtime,
+      emoji: entry.emoji,
+      note: entry.note
     };
   }
 
@@ -1047,8 +1683,10 @@
       icon.className = "row-emoji";
       icon.textContent = entry.emoji || "📁";
       var name = document.createElement("span");
-      name.dir = "auto";
-      name.textContent = entry.name;
+      name.className = "notebook-name";
+      name.textContent = displayName(entry);
+      alignTitle(name, name.textContent);
+      name.title = entry.name;
       var count = document.createElement("span");
       count.className = "tree-count";
       count.textContent = String(counts[entry.path] || 0);
@@ -1068,15 +1706,25 @@
       //: `file-row` turns the listing into columns (name flexes, date and note keep fixed tracks);
       //: see styles.css. Other note rows (search results, learning) stay as they are.
       li.className = "note-row file-row";
-      var emoji = emojiSpan(entry);
-      if (emoji) { li.appendChild(emoji); }
+      //: A picture row shows the picture itself (hash names say nothing); everything else keeps
+      //: its emoji, if it has one.
+      var thumb = null;
+      if (isImagePath(entry.path) && (entry.sensitivity || "normal") === "normal") {
+        thumb = thumbCell(entry.path);
+        li.appendChild(thumb);
+      } else {
+        var emoji = emojiSpan(entry);
+        if (emoji) { li.appendChild(emoji); }
+      }
       var badge = document.createElement("span");
       badge.className = "badge";
       badge.textContent = levelIcon(entry.sensitivity);
+      if (badge.textContent) { badge.title = t("level." + (entry.sensitivity || "normal")); }
       var name = document.createElement("span");
       name.className = "col-name";
-      name.dir = "auto";
-      name.textContent = entry.name;
+      name.textContent = displayName(entry);
+      alignTitle(name, name.textContent);
+      name.title = entry.name;
       var date = document.createElement("span");
       date.className = "meta col-date";
       //: A timestamp is LTR text; `dir="auto"` inside an RTL row would reorder its parts.
@@ -1093,22 +1741,739 @@
         li.appendChild(noteSpan);
       }
       li.appendChild(rowActions(entry));
-      li.addEventListener("click", function () { navigateNote(entry.path); });
-      attachImagePreview(li, entry);
+      li.__entry = entryRef(entry);
+      //: With the preview open a click only selects (the preview shows the file); a double
+      //: click or Enter opens it. Without the preview, one click opens it as before.
+      li.addEventListener("click", function (ev) { rowClicked(li, entry.path, ev); });
+      li.addEventListener("dblclick", function () { navigateNote(entry.path); });
       notes.appendChild(li);
     });
   }
 
+  function restorePreviewAfterRender() {
+    var previous = state.previewPath;
+    state.selectedIndex = -1;
+    if (!previous) { clearPreview(); return; }
+    var rows = previewRows();
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].__entry && rows[i].__entry.path === previous) {
+        selectIndex(i);
+        return;
+      }
+    }
+    clearPreview();
+  }
+
   function selectIndex(index) {
-    var items = $$("#notes-list li");
-    items.forEach(function (el, i) { el.classList.toggle("selected", i === index); });
+    var items = previewRows();
+    items.forEach(function (el, i) {
+      var on = i === index;
+      el.classList.toggle("selected", on);
+      //: Screen readers hear the same selection the arrow keys moved.
+      if (on) { el.setAttribute("aria-selected", "true"); }
+      else { el.removeAttribute("aria-selected"); }
+    });
     state.selectedIndex = index;
+    var row = items[index];
+    if (row && row.__entry) {
+      previewEntry(row.__entry);
+      if (row.scrollIntoView) {
+        try { row.scrollIntoView({ block: "nearest" }); } catch (e) { /* older engines */ }
+      }
+    }
+  }
+
+  //: True while the list beside the preview is the active surface (so a click previews rather
+  //: than opens). Collapsing the preview brings the old one-click-opens behaviour back.
+  function previewActive() {
+    return !!state.previewOpen &&
+      (state.view === "folder" || state.view === "tag" ||
+       state.view === "search" || state.view === "recents");
+  }
+
+  //: Drag across the notes to take a range (the pointer never opens a note; a click only selects).
+  var dragSelect = { active: false, moved: false, start: null, additive: false };
+
+  function listRowFromEvent(ev) {
+    var target = ev.target;
+    if (!target || !target.closest) { return null; }
+    var li = target.closest("li");
+    if (!li) { return null; }
+    return previewRows().indexOf(li) >= 0 ? li : null;
+  }
+
+  function bindDragSelect() {
+    document.addEventListener("pointerdown", function (ev) {
+      if (ev.button !== 0) { return; }
+      if (ev.target.closest(".row-action") || ev.target.closest("button") ||
+          ev.target.closest("a")) { return; }
+      var li = listRowFromEvent(ev);
+      if (!li) { return; }
+      dragSelect.active = true;
+      dragSelect.moved = false;
+      dragSelect.start = li;
+      dragSelect.additive = !!(ev.ctrlKey || ev.metaKey);
+    });
+    document.addEventListener("pointermove", function (ev) {
+      if (!dragSelect.active) { return; }
+      var li = listRowFromEvent(ev);
+      if (!li) { return; }
+      if (li !== dragSelect.start) { dragSelect.moved = true; }
+      if (!dragSelect.moved) { return; }
+      document.body.classList.add("selecting");
+      var rows = previewRows();
+      var from = rows.indexOf(dragSelect.start);
+      var to = rows.indexOf(li);
+      if (from < 0 || to < 0) { return; }
+      if (!dragSelect.additive) { clearMulti(); }
+      for (var i = Math.min(from, to); i <= Math.max(from, to); i++) {
+        var entry = rows[i].__entry;
+        if (!entry) { continue; }
+        state.multi[entry.path] = entry;
+        rows[i].classList.add("multi-selected");
+      }
+      updateMultiBar();
+      ev.preventDefault();
+    });
+    document.addEventListener("pointerup", function () {
+      if (!dragSelect.active) { return; }
+      var moved = dragSelect.moved;
+      dragSelect.active = false;
+      dragSelect.moved = false;
+      dragSelect.start = null;
+      document.body.classList.remove("selecting");
+      if (moved) {
+        state.suppressClick = true;
+        window.setTimeout(function () { state.suppressClick = false; }, 400);
+      }
+    });
+  }
+
+  function rowClicked(li, path, ev) {
+    ev = ev || {};
+    //: A drag across rows just ended: its pointerup is followed by a click, which must not
+    //: collapse the selection it produced.
+    if (state.suppressClick) { state.suppressClick = false; return; }
+    if (ev.ctrlKey || ev.metaKey) {
+      toggleMulti(li);
+      return;
+    }
+    if (ev.shiftKey) {
+      rangeSelect(li);
+      return;
+    }
+    if (Object.keys(state.multi).length) { clearMulti(); }
+    var rows = previewRows();
+    var index = rows.indexOf(li);
+    //: One click selects (and feeds the preview); opening the note is a double click or Enter.
+    if (index >= 0) {
+      selectIndex(index);
+      state.anchor = path;
+    }
+  }
+
+  /* --------------------------------------------------------- multi-selection */
+  //: Ctrl/Cmd+click toggles one row, Shift+click takes a range, and the bar above the list
+  //: deletes the lot in one confirmation. Deleting also drops the pictures only those notes
+  //: used (the API's `purge_orphans`).
+  function clearMulti() {
+    state.multi = {};
+    $$(".multi-selected").forEach(function (el) { el.classList.remove("multi-selected"); });
+    updateMultiBar();
+  }
+
+  function updateMultiBar() {
+    var bar = $("#multi-bar");
+    if (!bar) { return; }
+    var count = Object.keys(state.multi).length;
+    bar.hidden = count === 0;
+    var label = $("#multi-label");
+    if (label) { label.textContent = t("web.selected_count", { count: count }); }
+  }
+
+  function toggleMulti(li) {
+    var entry = li && li.__entry;
+    if (!entry) { return; }
+    if (state.multi[entry.path]) {
+      delete state.multi[entry.path];
+      li.classList.remove("multi-selected");
+      li.removeAttribute("aria-selected");
+    } else {
+      state.multi[entry.path] = entry;
+      li.classList.add("multi-selected");
+      li.setAttribute("aria-selected", "true");
+      previewEntry(entry, true);
+      updateNavPreview(state.multi);
+    }
+    state.anchor = entry.path;
+    updateMultiBar();
+  }
+
+  function rangeSelect(li) {
+    var rows = previewRows();
+    var end = rows.indexOf(li);
+    if (end < 0) { return; }
+    var start = 0;
+    if (state.anchor) {
+      rows.forEach(function (el, i) {
+        if (el.__entry && el.__entry.path === state.anchor) { start = i; }
+      });
+    }
+    var lo = Math.min(start, end);
+    var hi = Math.max(start, end);
+    for (var i = lo; i <= hi; i++) {
+      var entry = rows[i].__entry;
+      if (!entry) { continue; }
+      state.multi[entry.path] = entry;
+      rows[i].classList.add("multi-selected");
+      rows[i].setAttribute("aria-selected", "true");
+    }
+    updateMultiBar();
+  }
+
+  function updateNavPreview(selection) {
+    var paths = Object.keys(selection || {});
+    if (paths.length) { previewEntry(selection[paths[paths.length - 1]], true); }
+  }
+
+  function deleteSelected() {
+    var entries = Object.keys(state.multi).map(function (path) { return state.multi[path]; });
+    if (!entries.length) { return Promise.resolve(); }
+    return confirmDialog(
+      t("dialog.delete_selected_confirm", { count: entries.length }),
+      t("web.delete_selected")
+    ).then(function (ok) {
+      if (!ok) { return; }
+      var purged = 0;
+      var failed = 0;
+      var chain = Promise.resolve();
+      entries.forEach(function (entry) {
+        chain = chain.then(function () {
+          return call("vault.file_ops", {
+            op: "delete", src: entry.path, purge_orphans: true
+          }).then(function (result) {
+            purged += (result && result.purged) || 0;
+          }).catch(function () { failed += 1; });
+        });
+      });
+      return chain.then(function () {
+        var deleted = entries.length - failed;
+        clearMulti();
+        showToast(t("web.deleted_n", { count: deleted }), failed ? "warn" : "ok");
+        if (purged) { showToast(t("web.deleted_with_orphans", { count: purged }), "ok"); }
+        var openGone = !!(state.file && entries.some(function (e) {
+          return state.file && e.path === state.file.path;
+        }));
+        if (openGone) { state.file = null; }
+        return Promise.all([loadIndex(), loadFolder(state.cwd || "/")]).then(function () {
+          if (openGone) { showView("welcome"); }
+        });
+      });
+    });
+  }
+
+  /* --------------------------------------------------------------- preview */
+  //: The third column: whatever row the arrow keys land on, rendered as markdown or shown as a
+  //: picture, without leaving the list. Secret levels are never fetched (the API refuses them
+  //: and the native viewer owns them); only `normal` content is previewed.
+  var previewTimer = null;
+
+  function previewSelector() {
+    return {
+      recents: "#recents-list li",
+      folder: "#notes-list li",
+      tag: "#tag-results li",
+      search: "#global-results li"
+    }[state.view] || "";
+  }
+
+  function previewRows() {
+    var selector = previewSelector();
+    return selector ? $$(selector) : [];
+  }
+
+  function selectedEntry() {
+    var rows = previewRows();
+    var index = state.selectedIndex;
+    if (index < 0 || index >= rows.length) { return null; }
+    return rows[index].__entry || null;
+  }
+
+  function syncPreviewLayout() {
+    var layout = $(".layout");
+    if (!layout) { return; }
+    var panel = $("#panel-right");
+    var noteView = state.view === "note" && !!state.file;
+    if (panel) { panel.classList.toggle("note-only", noteView); }
+    var toc = $("#toc-pane");
+    if (toc) { toc.hidden = !noteView; }
+    var title = $("#side-title");
+    if (title) { title.textContent = t(noteView ? "toc.title" : "preview.title"); }
+    //: The sidebar is the context panel: a list's selection, or the open note (which needs its
+    //: file note at the bottom). The editor and the learning cards take the full width.
+    var listView = state.view === "folder" || state.view === "tag" ||
+      state.view === "search" || state.view === "note" || state.view === "recents";
+    //: The header's toggle governs every view, the note view included: collapsing it hides the
+    //: contents tree and the file note, and the page keeps the full width.
+    layout.classList.toggle("preview-collapsed", !state.previewOpen);
+    layout.classList.toggle("preview-off", !listView);
+    applyPreviewMode();
+    var button = $("#btn-preview");
+    if (button) {
+      button.setAttribute("aria-pressed", state.previewOpen ? "true" : "false");
+      button.classList.toggle("active", state.previewOpen && listView);
+    }
+  }
+
+  //: Drag the divider to size the preview; the width is a client preference (localStorage) and
+  //: a double click on the divider restores the default.
+  function applyPreviewWidth(width) {
+    var px = Math.max(240, Math.min(760, Math.round(width)));
+    document.documentElement.style.setProperty("--preview-width", px + "px");
+    return px;
+  }
+
+  function bindResizer() {
+    var handle = $("#preview-resizer");
+    var panel = $("#panel-right");
+    if (!handle || !panel) { return; }
+    var saved = 0;
+    try { saved = parseInt(localStorage.getItem(PREVIEW_W_KEY) || "0", 10); } catch (e) { saved = 0; }
+    if (saved) { applyPreviewWidth(saved); }
+    var drag = null;
+    handle.addEventListener("pointerdown", function (ev) {
+      ev.preventDefault();
+      drag = { x: ev.clientX, width: panel.getBoundingClientRect().width };
+      handle.classList.add("dragging");
+      document.body.classList.add("resizing");
+      if (handle.setPointerCapture) { handle.setPointerCapture(ev.pointerId); }
+    });
+    handle.addEventListener("pointermove", function (ev) {
+      if (!drag) { return; }
+      //: The handle sits on the edge that faces the centre pane. In LTR the preview is on the
+      //: right, so dragging the handle left widens it; in RTL it is on the left, so dragging
+      //: right widens it. (The inverse of this is what made the drag feel mirrored in Persian.)
+      var rtl = document.documentElement.dir === "rtl";
+      var delta = rtl ? (ev.clientX - drag.x) : (drag.x - ev.clientX);
+      applyPreviewWidth(drag.width + delta);
+    });
+    function endDrag() {
+      if (!drag) { return; }
+      drag = null;
+      handle.classList.remove("dragging");
+      document.body.classList.remove("resizing");
+      try {
+        localStorage.setItem(PREVIEW_W_KEY, String(Math.round(panel.getBoundingClientRect().width)));
+      } catch (e) { /* ignore */ }
+      tellShellPreview();
+    }
+    handle.addEventListener("pointerup", endDrag);
+    handle.addEventListener("pointercancel", endDrag);
+    handle.addEventListener("dblclick", function () {
+      document.documentElement.style.removeProperty("--preview-width");
+      try { localStorage.removeItem(PREVIEW_W_KEY); } catch (e) { /* ignore */ }
+    });
+    handle.addEventListener("keydown", function (ev) {
+      if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") { return; }
+      var rtl = document.documentElement.dir === "rtl";
+      var grow = rtl ? ev.key === "ArrowRight" : ev.key === "ArrowLeft";
+      applyPreviewWidth(panel.getBoundingClientRect().width + (grow ? 24 : -24));
+      ev.preventDefault();
+    });
+  }
+
+  //: The sidebar's lower half edits the folder note (folder view) or the file note (note view).
+  function syncNotePane() {
+    var pane = $("#panel-note");
+    var splitter = $("#note-splitter");
+    var label = $("#note-pane-label");
+    var folderInput = $("#folder-note-input");
+    var fileInput = $("#file-note-input");
+    if (!pane || !splitter || !label || !folderInput || !fileInput) { return; }
+    var showFolder = state.view === "folder";
+    var showFile = state.view === "note" && !!state.file;
+    var show = showFolder || showFile;
+    pane.hidden = !show;
+    splitter.hidden = !show;
+    folderInput.hidden = !showFolder;
+    fileInput.hidden = !showFile;
+    if (showFolder) {
+      label.htmlFor = "folder-note-input";
+      label.textContent = t("browser.folder_note");
+      openNoteVisual("folder", state.cwd, folderInput.value);
+    } else if (showFile) {
+      label.htmlFor = "file-note-input";
+      label.textContent = t("browser.file_note");
+      openNoteVisual("file", state.file.path, state.file.note || "");
+    } else {
+      closeNoteVisual();
+    }
+  }
+
+  //: The folder/file note is markdown too: the sidebar shows it in the same visual editor the
+  //: notes use (a plain textarea stays as the fallback until the module is ready).
+  var noteVisual = { handle: null, key: null, timer: null, pending: null };
+
+  function closeNoteVisual() {
+    var handle = noteVisual.handle;
+    var root = $("#note-visual");
+    noteVisual.handle = null;
+    noteVisual.key = null;
+    if (noteVisual.timer) { window.clearTimeout(noteVisual.timer); noteVisual.timer = null; }
+    //: A pending debounce must not lose the last keystrokes when the pane goes away.
+    if (noteVisual.pending) {
+      var pending = noteVisual.pending;
+      noteVisual.pending = null;
+      saveNoteText(pending.kind, pending.path, pending.text);
+    }
+    if (handle) {
+      try { handle.destroy(); } catch (e) { /* the pane is being torn down */ }
+    }
+    if (root) { root.textContent = ""; root.hidden = true; }
+    var box = $("#folder-note-input");
+    var fileBox = $("#file-note-input");
+    if (box && !box.hidden) { box.hidden = false; }
+    if (fileBox && !fileBox.hidden) { fileBox.hidden = false; }
+  }
+
+  function saveNoteText(kind, path, text) {
+    if (kind === "folder") {
+      return call("vault.set_folder_note", { path: path, text: text }).catch(function (err) {
+        showToast(errorText(err), "error");
+      });
+    }
+    return call("vault.set_file_note", { path: path, text: text }).then(function () {
+      if (state.file && state.file.path === path) {
+        state.file.note = text;
+        var mirror = $("#file-note-print");
+        if (mirror) {
+          mirror.textContent = String(text || "").trim();
+          mirror.hidden = !mirror.textContent;
+        }
+      }
+    }).catch(function (err) { showToast(errorText(err), "error"); });
+  }
+
+  function openNoteVisual(kind, path, value) {
+    var root = $("#note-visual");
+    var textarea = kind === "folder" ? $("#folder-note-input") : $("#file-note-input");
+    if (!root) { return; }
+    var key = kind + ":" + path;
+    if (noteVisual.key === key) { return; }
+    closeNoteVisual();
+    noteVisual.key = key;
+    pushBusy();
+    visualModule().then(function (mod) {
+      if (noteVisual.key !== key) { return null; }
+      return mod.createVisualEditor({
+        root: root,
+        value: value || "",
+        dir: document.documentElement.dir === "ltr" ? "ltr" : "rtl",
+        labels: visualLabels(),
+        onChange: function (markdown) {
+          if (noteVisual.timer) { window.clearTimeout(noteVisual.timer); }
+          if (textarea) { textarea.value = markdown; }
+          noteVisual.pending = { kind: kind, path: path, text: markdown };
+          noteVisual.timer = window.setTimeout(function () {
+            noteVisual.timer = null;
+            noteVisual.pending = null;
+            saveNoteText(kind, path, markdown).then(function () {
+              showToast(t("web.saved"), "ok");
+            });
+          }, 700);
+        },
+        upload: visualUpload,
+        resolveUrl: noteImageURL(kind, path)
+      });
+    }).then(function (handle) {
+      if (!handle) { return; }
+      if (noteVisual.key !== key) { try { handle.destroy(); } catch (e) { /* gone */ } return; }
+      noteVisual.handle = handle;
+      root.hidden = false;
+      if (textarea) { textarea.hidden = true; }
+    }).catch(function (err) {
+      //: No visual editor (a broken bundle) is not a dead note: the textarea is still there.
+      if (window.console && console.error) { console.error("note editor: mount failed", err); }
+      noteVisual.key = null;
+      if (textarea) { textarea.hidden = false; }
+      root.hidden = true;
+    }).then(function () { popBusy(); });
+  }
+
+  function applyNoteHeight(height) {
+    var px = Math.max(84, Math.min(520, Math.round(height)));
+    document.documentElement.style.setProperty("--note-height", px + "px");
+    return px;
+  }
+
+  function bindNoteSplitter() {
+    var handle = $("#note-splitter");
+    var pane = $("#panel-note");
+    if (!handle || !pane) { return; }
+    var saved = 0;
+    try { saved = parseInt(localStorage.getItem("vault_note_height") || "0", 10); } catch (e) { saved = 0; }
+    if (saved) { applyNoteHeight(saved); }
+    var drag = null;
+    handle.addEventListener("pointerdown", function (ev) {
+      ev.preventDefault();
+      drag = { y: ev.clientY, height: pane.getBoundingClientRect().height };
+      handle.classList.add("dragging");
+      document.body.classList.add("resizing-rows");
+      if (handle.setPointerCapture) { handle.setPointerCapture(ev.pointerId); }
+    });
+    handle.addEventListener("pointermove", function (ev) {
+      if (!drag) { return; }
+      //: Dragging the divider up makes the note taller.
+      applyNoteHeight(drag.height - (ev.clientY - drag.y));
+    });
+    function endDrag() {
+      if (!drag) { return; }
+      drag = null;
+      handle.classList.remove("dragging");
+      document.body.classList.remove("resizing-rows");
+      try { localStorage.setItem("vault_note_height", String(Math.round(pane.getBoundingClientRect().height))); } catch (e) { /* ignore */ }
+      tellShellPreview();
+    }
+    handle.addEventListener("pointerup", endDrag);
+    handle.addEventListener("pointercancel", endDrag);
+    handle.addEventListener("dblclick", function () {
+      document.documentElement.style.removeProperty("--note-height");
+      try { localStorage.removeItem("vault_note_height"); } catch (e) { /* ignore */ }
+    });
+    handle.addEventListener("keydown", function (ev) {
+      if (ev.key !== "ArrowUp" && ev.key !== "ArrowDown") { return; }
+      applyNoteHeight(pane.getBoundingClientRect().height + (ev.key === "ArrowUp" ? 24 : -24));
+      ev.preventDefault();
+    });
+  }
+
+  function setPreviewOpen(open) {
+    state.previewOpen = !!open;
+    try { localStorage.setItem(PREVIEW_KEY, state.previewOpen ? "1" : "0"); } catch (e) { /* ignore */ }
+    syncPreviewLayout();
+    if (state.previewOpen) {
+      var entry = selectedEntry();
+      if (entry) { showPreview(entry); }
+    }
+    tellShellPreview();
+  }
+
+  //: The desktop profile is off-the-record, so the page's own storage does not survive a restart:
+  //: the shell keeps the preview's state and width in the app config instead.
+  function tellShellPreview() {
+    if (!window.__VAULT_SHELL__ || !window.vaultShell) { return; }
+    var panel = $("#panel-right");
+    var note = $("#panel-note");
+    var width = panel ? Math.round(panel.getBoundingClientRect().width) : 0;
+    var noteHeight = note && !note.hidden ? Math.round(note.getBoundingClientRect().height) : 0;
+    try {
+      window.vaultShell.native("preview", {
+        open: !!state.previewOpen, width: width, noteHeight: noteHeight,
+        sidebarPinned: !!state.sidebarPinned, pinned: !!state.previewPinned
+      });
+    } catch (e) { /* ignore */ }
+  }
+
+  function clearPreview() {
+    state.previewPath = null;
+    state.previewSeq += 1;            // any read still in flight is now stale
+    var name = $("#preview-name");
+    var meta = $("#preview-meta");
+    var body = $("#preview-body");
+    var empty = $("#preview-empty");
+    var level = $("#preview-level");
+    if (name) { name.hidden = true; name.textContent = ""; }
+    if (meta) { meta.hidden = true; meta.textContent = ""; }
+    if (level) { level.hidden = true; level.textContent = ""; }
+    if (body) { body.hidden = true; body.textContent = ""; }
+    if (empty) { empty.hidden = false; }
+    var refs = $("#preview-refs");
+    if (refs) { refs.hidden = true; }
+    var refsList = $("#preview-refs-list");
+    if (refsList) { refsList.textContent = ""; }
+  }
+
+  function renderPreviewReferences(path, seq) {
+    //: Which notes point at this file? Metadata only (name/mtime), one request per preview.
+    var box = $("#preview-refs");
+    var list = $("#preview-refs-list");
+    var title = $("#preview-refs-title");
+    if (!box || !list || !title) { return; }
+    box.hidden = true;
+    list.textContent = "";
+    if (!path) { return; }
+    if (state.refCache[path]) { paintReferences(path, state.refCache[path], seq); return; }
+    call("vault.references", { path: path }).then(function (result) {
+      state.refCache[path] = result || { references: [] };
+      paintReferences(path, state.refCache[path], seq);
+    }).catch(function () { /* a listing failure simply shows no references */ });
+  }
+
+  function paintReferences(path, result, seq) {
+    var box = $("#preview-refs");
+    var list = $("#preview-refs-list");
+    var title = $("#preview-refs-title");
+    if (!box || !list || !title || seq !== state.previewSeq) { return; }
+    var items = (result && result.references) || [];
+    if (!items.length) { return; }
+    title.textContent = t("preview.references", { count: items.length });
+    items.forEach(function (item) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "preview-ref";
+      button.dir = "auto";
+      button.title = t("preview.open_reference");
+      var name = document.createElement("span");
+      name.className = "preview-ref-name";
+      name.textContent = item.name || String(item.path || "").split("/").pop();
+      var open = document.createElement("span");
+      open.className = "preview-ref-open";
+      open.textContent = "↗";
+      open.setAttribute("aria-hidden", "true");
+      button.appendChild(name);
+      button.appendChild(open);
+      button.addEventListener("click", function () {
+        var target = "/" + String(item.path || "").replace(/^\/+/, "");
+        navigateNote(target);
+      });
+      list.appendChild(button);
+    });
+    box.hidden = false;
+  }
+
+  function previewEntry(entry, immediate) {
+    if (!entry) { clearPreview(); return; }
+    if (previewTimer) { window.clearTimeout(previewTimer); previewTimer = null; }
+    var run = function () { showPreview(entry); };
+    if (immediate) { run(); } else { previewTimer = window.setTimeout(run, 140); }
+  }
+
+  //: The document's own title: the first `# heading`, which is the name the user gave the note.
+  //: A file name (often a hash, in `attachments/`) is metadata, not a title.
+  function documentTitle(source) {
+    var match = /^\s{0,3}#\s+(.+?)\s*#*\s*$/m.exec(String(source || ""));
+    if (!match) { return ""; }
+    return match[1]
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/\*([^*]+)\*/g, "$1")
+      .replace(/~~([^~]+)~~/g, "$1")
+      .trim()
+      .slice(0, 160);
+  }
+
+  function prettyMeta(meta, path, ms) {
+    if (!meta) { return; }
+    meta.textContent = "";
+    meta.hidden = false;
+    var pathSpan = document.createElement("span");
+    pathSpan.dir = "auto";
+    //: Same reason as the row title: a trailing `.md` jumps to the front in an RTL line.
+    pathSpan.textContent = String(path || "").replace(/\.(md|markdown)$/i, "");
+    meta.appendChild(pathSpan);
+    if (ms) {
+      var dateSpan = document.createElement("span");
+      dateSpan.dir = "ltr";
+      dateSpan.textContent = formatDate(ms);
+      meta.appendChild(dateSpan);
+    }
+  }
+
+  function showPreview(entry) {
+    var ref = entryRef(entry);
+    var name = $("#preview-name");
+    var meta = $("#preview-meta");
+    var body = $("#preview-body");
+    var empty = $("#preview-empty");
+    var level = $("#preview-level");
+    if (!name || !body) { return; }
+    state.previewPath = ref.path;
+    var seq = ++state.previewSeq;
+    name.hidden = false;
+    name.textContent = displayName(ref);
+    if (empty) { empty.hidden = true; }
+    body.hidden = false;
+    body.textContent = "";
+    if (meta) {
+      //: The file name is metadata here; the heading is the document's own title (below).
+      prettyMeta(meta, ref.path, entry.mtime);
+    }
+    if (level) {
+      level.hidden = ref.sensitivity === "normal";
+      level.textContent = levelIcon(ref.sensitivity);
+      level.title = t("level." + (ref.sensitivity || "normal"));
+    }
+    if (ref.sensitivity !== "normal") {
+      body.innerHTML = '<p class="preview-locked"><span aria-hidden="true">🔒</span><span>' +
+        escapeHtml(t("preview.locked")) + "</span></p>";
+      return;
+    }
+    //: Even a picture is worth a list of the notes that use it, with a jump button each.
+    renderPreviewReferences(ref.path, seq);
+    if (isImagePath(ref.path)) {
+      var img = document.createElement("img");
+      img.className = "preview-image";
+      img.alt = ref.name;
+      img.loading = "lazy";
+      img.src = "/api/blob?path=" + encodeURIComponent(ref.path);
+      img.setAttribute("data-image-path", ref.path);
+      body.appendChild(img);
+      bindImageActions(body);
+      return;
+    }
+    if (isBinaryPath(ref.path)) {
+      body.innerHTML = '<p class="preview-hint">' + escapeHtml(t("preview.binary")) + "</p>";
+      return;
+    }
+    body.innerHTML = '<p class="preview-hint">' + escapeHtml(t("preview.loading")) + "</p>";
+    call("vault.read_file", { path: ref.path }).then(function (result) {
+      if (seq !== state.previewSeq) { return; }   // the selection moved on
+      var content = String(result.content || "");
+      //: The document's title (its first `# heading`) is the heading; a hash-named attachment
+      //: file would otherwise show its file name where the title belongs. The same line is
+      //: dropped from the body so the title is not printed twice.
+      var title = documentTitle(content);
+      var bodyText = content;
+      if (title) {
+        name.textContent = title;
+        bodyText = content.replace(/^\s{0,3}#\s+.*(?:\r?\n|$)/, "");
+      }
+      body.innerHTML = renderMarkdown(bodyText.slice(0, 40000), ref.path);
+      //: Pictures in the note are `<img data-blob-src>` until this runs, exactly like the note
+      //: view: without it the preview showed a broken-image icon where the picture belongs.
+      hydrateImages(body);
+    }).catch(function (err) {
+      if (seq !== state.previewSeq) { return; }
+      body.innerHTML = '<p class="preview-hint">' + escapeHtml(errorText(err)) + "</p>";
+    });
+  }
+
+  //: A closed lock marks a file whose content is gated; a normal file carries no badge at all
+  //: (an open-padlock glyph on every row was pure noise).
+  //: A note's `.md` suffix is noise in a list of notes, and in an RTL row the bidi algorithm
+  //: pushes it to the front ("md.نام") which reads like a different file. The real name is kept
+  //: for rename/delete/aria; only the display drops the extension.
+  /**
+   * Align a row's title by its own text, not by the interface.
+   *
+   * A Persian title sits at the right edge of its column and an English one at the left, inside
+   * the same RTL list. The attribute has to be "rtl"/"ltr" (not "auto"): the list's own
+   * `text-align: start` resolves to `right` before it is inherited, so the cell needs its own.
+   */
+  function alignTitle(el, text) {
+    var dir = blockDir(text);
+    el.dir = dir;
+    el.classList.add("row-title");
+    return el;
+  }
+
+  function displayName(entry) {
+    var name = String((entry && (entry.name || entry.path)) || "").split("/").pop();
+    return name.replace(/\.(md|markdown)$/i, "");
   }
 
   function levelIcon(level) {
-    if (level === "secretfile") { return "🔑"; }
-    if (level === "secret") { return "🔒"; }
-    return "🔓";
+    return level === "secret" || level === "secretfile" ? "🔒" : "";
   }
 
   /* --------------------------------------------------------------- emoji labels */
@@ -1137,6 +2502,7 @@
   }
 
   function editEmoji(entry) {
+    closeContextMenu();
     loadEmojiPalette().then(function (groups) {
       var modal = buildModal(t("dialog.emoji"));
       var hint = document.createElement("p");
@@ -1251,103 +2617,166 @@
     try {
       var date = new Date(Number(ms));
       var pad = function (n) { return (n < 10 ? "0" : "") + n; };
-      return pad(date.getFullYear()) + "-" + pad(date.getMonth() + 1) + "-" +
-        pad(date.getDate()) + " " + pad(date.getHours()) + ":" + pad(date.getMinutes());
+      var day;
+      if (state.calendar === "jalali") {
+        var j = gregorianToJalali(date.getFullYear(), date.getMonth() + 1, date.getDate());
+        day = j[0] + "/" + pad(j[1]) + "/" + pad(j[2]);
+      } else {
+        day = date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
+      }
+      return day + " " + pad(date.getHours()) + ":" + pad(date.getMinutes());
     } catch (e) { return ""; }
+  }
+
+  /* ------------------------------------------------------------ calendars */
+  //: Gregorian → Jalali (the arithmetic used by jalaali-js, no dependency, no network).
+  function gregorianToJalali(gy, gm, gd) {
+    var daysInMonth = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    var leapBase = (gy <= 1600) ? 0 : 979;
+    var y = (gy <= 1600) ? gy - 621 : gy - 1600;
+    var leapYear = (gm > 2) ? (y + 1) : y;
+    var days = (365 * y) + Math.floor((leapYear + 3) / 4) - Math.floor((leapYear + 99) / 100) +
+      Math.floor((leapYear + 399) / 400) - 80 + gd + daysInMonth[gm - 1];
+    var jy = leapBase + 33 * Math.floor(days / 12053);
+    days = days % 12053;
+    jy += 4 * Math.floor(days / 1461);
+    days = days % 1461;
+    if (days > 365) {
+      jy += Math.floor((days - 1) / 365);
+      days = (days - 1) % 365;
+    }
+    var jm = (days < 186) ? 1 + Math.floor(days / 31) : 7 + Math.floor((days - 186) / 30);
+    var jd = 1 + ((days < 186) ? (days % 31) : ((days - 186) % 30));
+    return [jy, jm, jd];
+  }
+
+  /**
+   * Set the interface font family (a device font by name, or empty for the built-in stack).
+   *
+   * The shell pushes the choice from `ui.json` (the page's profile keeps nothing); a browser
+   * remembers its own in `localStorage`. The bundled Vazirmatn stays in the stack so Persian text
+   * keeps a correct face when the chosen font has no Arabic glyphs.
+   */
+  function setFont(family) {
+    state.font = String(family || "").trim();
+    if (state.font) {
+      var safe = state.font.replace(/["\\]/g, "");
+      document.documentElement.style.setProperty(
+        "--font-ui", '"' + safe + '", "Vazirmatn", system-ui, sans-serif'
+      );
+    } else {
+      document.documentElement.style.removeProperty("--font-ui");
+    }
+    try { localStorage.setItem(FONT_KEY, state.font); } catch (e) { /* ignore */ }
+    return state.font;
+  }
+
+  function setCalendar(value) {
+    state.calendar = value === "jalali" ? "jalali" : "gregorian";
+    try { localStorage.setItem(CALENDAR_KEY, state.calendar); } catch (e) { /* ignore */ }
+    var select = $("#calendar-select");
+    if (select) { select.value = state.calendar; }
+    // Dates live in every listing and in the note's meta line: redraw the view in place rather
+    // than re-fetching a note the user is reading.
+    if (state.view === "folder") { loadFolder(state.cwd); }
+    else if (state.view === "note" && state.file) { renderNoteView(); }
+    else if (state.view === "tag") { applyRoute(); }
   }
 
   function formatDateTime(ms) {
     try { return new Date(Number(ms)).toLocaleString(); } catch (e) { return ""; }
   }
 
-  /* ------------------------------------------------------- image previews */
-  //: Attachments are hash-named, so the name says nothing about the picture. Pointing at a row
-  //: shows the picture itself: one blob read per path, a small cache of object URLs, nothing
-  //: written anywhere. Clicking still opens the picture in the note pane, as before.
-  var PREVIEW_LIMIT = 24;
-  var previewCache = {};
-  var previewOrder = [];
-  var previewNode = null;
-  var previewTimer = null;
+  /* ---------------------------------------------------------- thumbnails */
+  //: Attachments are hash-named, so the name says nothing about the picture: an image row shows
+  //: a small thumbnail of it (the floating preview that followed the pointer is gone).
+  //: Lazy (only rows near the viewport fetch a blob), cached with a bounded object-URL pool. lazy (only rows near the viewport fetch a blob), cached with a bounded
+  //: object-URL pool. `fetchBlob` carries the token, so this works in a browser too.
+  var thumbCache = {};
+  var thumbOrder = [];
+  var thumbWatcher = null;
 
-  function previewElement() {
-    if (previewNode) { return previewNode; }
-    previewNode = document.createElement("img");
-    previewNode.id = "image-preview";
-    previewNode.alt = "";
-    previewNode.hidden = true;
-    document.body.appendChild(previewNode);
-    return previewNode;
-  }
-
-  function attachImagePreview(li, entry) {
-    if (!entry || entry.is_dir || !isImagePath(entry.path)) { return; }
-    li.addEventListener("mouseenter", function () { scheduleImagePreview(li, entry.path); });
-    li.addEventListener("mouseleave", hideImagePreview);
-  }
-
-  function scheduleImagePreview(li, path) {
-    //: A short delay: sweeping the pointer across a folder must not read twenty pictures.
-    hideImagePreview();
-    previewTimer = window.setTimeout(function () { showImagePreview(li, path); }, 160);
-  }
-
-  function showImagePreview(li, path) {
-    if (previewCache[path]) { placeImagePreview(li, previewCache[path]); return; }
-    request("GET", "/api/blob?path=" + encodeURIComponent(path), { raw: true }).then(function (r) {
-      if (!r.ok || !r.response) { return null; }
-      return r.response.blob().then(function (blob) {
-        var url = URL.createObjectURL(blob);
-        rememberPreview(path, url);
-        return url;
-      });
-    }).then(function (url) {
-      if (url) { placeImagePreview(li, url); }
-    }).catch(function () { /* an unreadable or gated picture simply has no thumbnail */ });
-  }
-
-  function rememberPreview(path, url) {
-    previewCache[path] = url;
-    previewOrder.push(path);
-    while (previewOrder.length > PREVIEW_LIMIT) {
-      var old = previewOrder.shift();
-      if (old !== path && previewCache[old]) {
-        URL.revokeObjectURL(previewCache[old]);
-        delete previewCache[old];
-      }
+  function thumbCell(path) {
+    var box = document.createElement("span");
+    box.className = "row-thumb";
+    box.title = path;
+    var img = document.createElement("img");
+    img.alt = "";
+    img.loading = "lazy";
+    box.appendChild(img);
+    if (!("IntersectionObserver" in window)) {
+      loadThumb(path, img);
+      return box;
     }
+    if (thumbWatcher === null) {
+      thumbWatcher = new IntersectionObserver(function (entries) {
+        entries.forEach(function (item) {
+          if (!item.isIntersecting) { return; }
+          thumbWatcher.unobserve(item.target);
+          var picture = item.target.querySelector("img");
+          var target = item.target.getAttribute("data-thumb-path");
+          if (picture && target) { loadThumb(target, picture); }
+        });
+      }, { root: null, rootMargin: "160px" });
+    }
+    box.setAttribute("data-thumb-path", path);
+    thumbWatcher.observe(box);
+    return box;
   }
 
-  function placeImagePreview(li, url) {
-    if (!li.isConnected) { return; }
-    var node = previewElement();
-    var box = li.getBoundingClientRect();
-    var width = Math.min(240, window.innerWidth - 24);
-    var budget = 250;
-    var top = box.bottom + 6;
-    if (top + budget > window.innerHeight) { top = Math.max(8, box.top - budget - 6); }
-    node.src = url;
-    node.hidden = false;
-    node.style.maxWidth = width + "px";
-    node.style.top = top + "px";
-    node.style.left = Math.max(8, Math.min(box.left, window.innerWidth - width - 12)) + "px";
-  }
-
-  function hideImagePreview() {
-    if (previewTimer) { window.clearTimeout(previewTimer); previewTimer = null; }
-    if (previewNode) { previewNode.hidden = true; }
+  function loadThumb(path, img) {
+    if (thumbCache[path]) { img.src = thumbCache[path]; return; }
+    fetchBlob(path).then(function (blob) {
+      if (!blob || !img.isConnected) { return; }
+      var url = URL.createObjectURL(blob);
+      thumbCache[path] = url;
+      thumbOrder.push(path);
+      while (thumbOrder.length > 120) {
+        var old = thumbOrder.shift();
+        if (old !== path && thumbCache[old]) {
+          URL.revokeObjectURL(thumbCache[old]);
+          delete thumbCache[old];
+        }
+      }
+      img.src = url;
+    }).catch(function () { /* an unreadable picture simply has no thumbnail */ });
   }
 
   /* ----------------------------------------------------------- view panes */
   function showView(name) {
+    if (typeof hideExcerptBubble === "function") { hideExcerptBubble(); }
     // Leaving the edit view tears the visual editor down: its DOM must not survive into the note
     // view (and a locked vault keeps nothing on screen).
     if (name !== "edit" && visual.on) { closeVisualEditor(); }
-    hideImagePreview();
-    ["welcome", "folder", "note", "edit", "search", "tag", "learn"].forEach(function (view) {
+    //: A list can be scrolled far down; the next view must start at its top, not mid-page.
+    var center = $("#panel-center");
+    if (center) { center.scrollTop = 0; }
+    //: The view being entered starts at its top as well; each view scrolls its own content.
+    var entering = state.view !== name;
+    var enteringPane = $("#view-" + name);
+    if (entering && enteringPane) { enteringPane.scrollTop = 0; }
+    state.view = name;
+    ["welcome", "recents", "folder", "note", "search", "tag", "learn"].forEach(function (view) {
       var el = $("#view-" + view);
       if (el) { el.hidden = view !== name; }
     });
+    if (name === "recents") {
+      clearPreview();
+      if (Object.keys(state.multi).length) { clearMulti(); }
+    } else if (name === "note" && state.file) {
+      // The tree gains the note's row and expands its ancestors. The note itself is in the
+      // centre; the sidebar only carries its file note (see `.note-only`).
+      state.revealTree = true;
+      renderTree();
+      clearPreview();
+    } else if (name !== "folder" && name !== "tag" && name !== "search") {
+      clearPreview();
+      if (Object.keys(state.multi).length) { clearMulti(); }
+    }
+    syncNotePane();
+    syncPreviewLayout();
+    //: The visible breadcrumb follows its own end (the file), in the folder and the note view.
+    scrollBreadcrumbsToEnd($("#" + (name === "note" ? "note" : "folder") + "-crumbs"));
   }
 
   /* --------------------------------------------------------------- note */
@@ -1382,8 +2811,14 @@
     state.dirty = false;
     state.editing = false;
     state.preview = false;
+    rememberRecent(entry.path);
     renderNoteView();
     showView("note");
+    //: A note always opens at its first line. The views scroll themselves now, so the note pane
+    //: would otherwise keep the scroll position of the previous note (or of the title the TOC
+    //: jumped to) — which is exactly what "it opens in the middle" looked like.
+    var notePane = $("#view-note");
+    if (notePane) { notePane.scrollTop = 0; }
     refreshStatusBar();
   }
 
@@ -1456,12 +2891,19 @@
   var VISUAL_KEY = "vault_visual";
   var VISUAL_MODULE = "/static/vendor/milkdown-editor.js";
 
+  //: The choice has to survive the next *edit*, not just the next view: `sessionStorage` dies
+  //: with the shell's off-the-record profile, so the shell keeps it in `ui.json` (like the
+  //: preview and the font) and a browser keeps its own copy.
   function savedVisualPreference() {
-    try { return window.sessionStorage.getItem(VISUAL_KEY) === "1"; } catch (err) { return false; }
+    return !!state.visualDefault;
   }
 
   function rememberVisualPreference(on) {
-    try { window.sessionStorage.setItem(VISUAL_KEY, on ? "1" : "0"); } catch (err) { /* private mode */ }
+    state.visualDefault = !!on;
+    try { window.localStorage.setItem(VISUAL_KEY, on ? "1" : "0"); } catch (err) { /* private mode */ }
+    if (window.__VAULT_SHELL__ && window.vaultShell) {
+      try { window.vaultShell.native("visual", { on: !!on }); } catch (err) { /* ignore */ }
+    }
   }
 
   function visualModule() {
@@ -1514,18 +2956,42 @@
     return collapseDots(folder + "/" + raw);
   }
 
+  function visualBlobURL(path) {
+    if (!visual.blobs[path]) {
+      visual.blobs[path] = fetchBlob(path, attachmentFallback(path)).then(function (blob) {
+        return blob ? URL.createObjectURL(blob) : null;
+      });
+    }
+    return visual.blobs[path];
+  }
+
   function visualImageURL(src) {
     // Crepe's `proxyDomURL`. A cookie never authorises an /api/* request, so an
     // `<img src="/api/blob?path=…">` would be a 401: the bytes are fetched with the token and
     // turned into an object URL, exactly like the preview does.
     var path = vaultImagePath(src);
     if (!path) { return src; }
-    if (!visual.blobs[path]) {
-      visual.blobs[path] = fetchBlob(path, attachmentFallback(path)).then(function (blob) {
-        return blob ? URL.createObjectURL(blob) : null;
-      });
-    }
-    return visual.blobs[path].then(function (url) { return url || src; });
+    return visualBlobURL(path).then(function (url) { return url || src; });
+  }
+
+  //: Images inside a folder note resolve against the folder (a file note against its folder).
+  function noteImageURL(kind, path) {
+    return function (src) {
+      var raw = stripWrappers(src || "");
+      if (!raw || /^data:/i.test(raw)) { return src; }
+      var target;
+      if (raw.indexOf("vault:") === 0) {
+        target = collapseDots(raw.slice(6));
+      } else if (raw.charAt(0) === "/") {
+        target = collapseDots(raw);
+      } else if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) {
+        return src;
+      } else {
+        var base = kind === "folder" ? path : String(path).split("/").slice(0, -1).join("/");
+        target = collapseDots(base + "/" + raw);
+      }
+      return visualBlobURL(target).then(function (url) { return url || src; });
+    };
   }
 
   function visualUpload(file) {
@@ -1728,9 +3194,25 @@
 
   function openFile(entry) {
     if (state.dirty && !window.confirm(t("editor.unsaved_text"))) { return; }
+    // In the desktop shell the native side owns the secret levels (its viewer) and pictures:
+    // it decides, and tells us whether the page should render the file or stay out of it.
+    if (window.__VAULT_SHELL__ && window.vaultShell) {
+      return window.vaultShell.native("open", { path: entry.path }).then(function (verdict) {
+        if (verdict && verdict.handled) { return; }
+        return openFileInPage(entry);
+      }).catch(function () { return openFileInPage(entry); });
+    }
+    return openFileInPage(entry);
+  }
+
+  function openFileInPage(entry) {
     // Neither secret level is ever rendered in this page by us: the desktop app asks, and the
     // text it approves comes back into the plain-text modal (see `requestSecretDisplay`).
     if (entry.sensitivity === "secretfile" || entry.sensitivity === "secret") {
+      if (window.__VAULT_SHELL__) {
+        showToast(t("web.secret_native_only"), "warn");
+        return Promise.resolve();
+      }
       return requestSecretDisplay(entry.path);
     }
     if (isBinaryPath(entry.path)) {
@@ -1752,6 +3234,7 @@
     state.file = {
       path: result.path,
       name: result.path.split("/").pop(),
+      emoji: result.emoji || null,
       sensitivity: result.sensitivity,
       content: result.content,
       mtime: result.mtime,
@@ -1763,8 +3246,14 @@
     state.dirty = false;
     state.editing = false;
     state.preview = false;
+    rememberRecent(result.path);
     renderNoteView();
     showView("note");
+    //: A note always opens at its first line. The views scroll themselves now, so the note pane
+    //: would otherwise keep the scroll position of the previous note (or of the title the TOC
+    //: jumped to) — which is exactly what "it opens in the middle" looked like.
+    var notePane = $("#view-note");
+    if (notePane) { notePane.scrollTop = 0; }
     refreshStatusBar();
   }
 
@@ -1801,12 +3290,80 @@
     return value;
   }
 
+  //: The sidebar's contents tree: the document's headings, nested by level, expanded by default.
+  function renderToc() {
+    var list = $("#toc-list");
+    if (!list) { return; }
+    list.textContent = "";
+    var body = $("#note-body");
+    var heads = body ? Array.prototype.slice.call(body.querySelectorAll("h1,h2,h3,h4,h5,h6")) : [];
+    if (!heads.length) {
+      var empty = document.createElement("li");
+      empty.className = "muted small";
+      empty.textContent = t("toc.empty");
+      list.appendChild(empty);
+      return;
+    }
+    var stack = [{ level: 0, parent: list }];
+    //: The tree follows the *document*, not the interface: a Persian note indents from the right
+    //: and a Latin one from the left, even when the two disagree (an English UI on a Persian note).
+    list.dir = blockDir((state.file && state.file.content) || (body ? body.textContent : ""));
+    heads.forEach(function (head, index) {
+      if (!head.id) { head.id = "heading-" + index; }
+      var level = Number(head.tagName.slice(1));
+      while (stack.length > 1 && stack[stack.length - 1].level >= level) { stack.pop(); }
+      var parent = stack[stack.length - 1].parent;
+      var li = document.createElement("li");
+      li.className = "toc-item toc-l" + level;
+      var row = document.createElement("div");
+      row.className = "toc-row";
+      var caret = document.createElement("button");
+      caret.type = "button";
+      caret.className = "toc-caret";
+      caret.textContent = "▾";
+      var link = document.createElement("button");
+      link.type = "button";
+      link.className = "toc-link";
+      link.dir = "auto";
+      link.textContent = (head.textContent || "").trim();
+      link.title = link.textContent;
+      //: A click jumps to the heading in the centre pane.
+      link.addEventListener("click", function () {
+        head.scrollIntoView({ block: "start", behavior: "smooth" });
+      });
+      var children = document.createElement("ul");
+      caret.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var open = children.hidden;
+        children.hidden = !open;
+        caret.textContent = open ? "▾" : "▸";
+      });
+      row.appendChild(caret);
+      row.appendChild(link);
+      li.appendChild(row);
+      li.appendChild(children);
+      parent.appendChild(li);
+      stack.push({ level: level, parent: children });
+    });
+    //: A heading with nothing under it has no caret (nothing to fold).
+    Array.prototype.forEach.call(list.querySelectorAll("li"), function (li) {
+      var caret = li.querySelector(":scope > .toc-row .toc-caret");
+      var children = li.querySelector(":scope > ul");
+      if (caret && (!children || !children.children.length)) { caret.style.visibility = "hidden"; }
+    });
+  }
+
   function renderNoteView() {
     if (!state.file) { return; }
     renderBreadcrumbs($("#note-crumbs"), state.file.path, navigateFolder, { file: true });
+    //: The document's own title (its first `# heading`) heads the page, exactly like the
+    //: preview; the file name is metadata (the breadcrumb keeps it). The heading itself is
+    //: dropped from the rendered body so it is not printed twice.
+    var heading = documentTitle(state.file.content);
+    var titleText = heading || state.file.name;
     $("#note-title").textContent =
-      (state.file.emoji ? state.file.emoji + " " : "") + state.file.name;
-    $("#note-title").setAttribute("dir", blockDir(state.file.name || ""));
+      (state.file.emoji ? state.file.emoji + " " : "") + titleText;
+    $("#note-title").setAttribute("dir", blockDir(titleText || ""));
     var updated = formatDate(state.file.mtime);
     var created = formatDate(state.file.created || state.file.mtime);
     $("#note-meta").textContent =
@@ -1860,13 +3417,17 @@
       body.appendChild(node);
       hydrateImages(body);
     } else if (state.file.sensitivity === "normal") {
-      body.innerHTML = renderMarkdown(state.file.content, state.file.path);
+      var bodySource = heading
+        ? String(state.file.content || "").replace(/^\s{0,3}#\s+.*(?:\r?\n|$)/, "")
+        : state.file.content;
+      body.innerHTML = renderMarkdown(bodySource, state.file.path);
       //: The container direction (not per line — the blocks carry their own `dir`): with `auto` the
       //: browser answered LTR whenever every child had a dir attribute of its own, which silently
       //: left lists and tables mirrored.
       body.dir = hasRtlChars(state.file.content) ? "rtl" : "ltr";
       hydrateCodeBlocks(body);
       hydrateImages(body);
+      bindImageActions(body);
     } else {
       body.textContent = t("web.preview_disabled");
     }
@@ -1887,7 +3448,10 @@
     var learnButton = $("#btn-note-learn-top");
     if (learnButton) {
       var learnCard = learningCardFor(state.file.path);
-      learnButton.textContent = learnCard ? t("learn.in_progress") : t("learn.start");
+      var learnLabel = $("#btn-note-learn-label");
+      if (learnLabel) {
+        learnLabel.textContent = learnCard ? t("learn.in_progress") : t("learn.start");
+      }
       learnButton.hidden = !!state.file.binary;
     }
     //: Printing is offered only when there is something to print: a normal note's rendered
@@ -1900,6 +3464,8 @@
     });
     $("#level-select").value = state.file.sensitivity;
     $("#level-select").hidden = false;
+    //: The sidebar lists this document's headings (the note itself is in the centre pane).
+    renderToc();
   }
 
   /* ------------------------------------------------------------ secret levels */
@@ -2023,6 +3589,33 @@
   }
 
   /* --------------------------------------------------------------- editor */
+  /**
+   * Show/hide the editor in place of the note.
+   *
+   * The note's own pieces keep their previous hidden state (the source link and the printed file
+   * note are hidden by default), so leaving the editor restores exactly what was there.
+   */
+  function setNoteEditingVisual(on) {
+    var parts = ["#note-title", "#note-meta", "#file-note-print", "#note-tags",
+                 "#note-source", "#note-body"];
+    parts.forEach(function (selector) {
+      var element = $(selector);
+      if (!element) { return; }
+      if (on) {
+        element.__hiddenBefore = element.hidden;
+        element.hidden = true;
+      } else {
+        element.hidden = !!element.__hiddenBefore;
+        element.__hiddenBefore = false;
+      }
+    });
+    var pane = $("#view-edit");
+    if (pane) { pane.hidden = !on; }
+    var note = $("#view-note");
+    if (note) { note.classList.toggle("editing", !!on); }
+    syncPreviewLayout();
+  }
+
   function enterEditMode() {
     if (!state.file || state.file.sensitivity === "secretfile" || state.file.binary) { return; }
     closeVisualEditor();          // every entry into the editor starts from the plain textarea
@@ -2035,7 +3628,9 @@
     state.dirty = false;
     state.preview = false;
     $("#preview").hidden = true;
-    showView("edit");
+    //: The editor is a *state* of the note view, not a page: the note's own parts step aside and
+    //: the editor takes the centre, so the sidebar (contents/preview) stays where it was.
+    setNoteEditingVisual(true);
     // The chosen mode is remembered for this tab, but never for a file that may not be rendered.
     if (savedVisualPreference() && visualAllowed()) { toggleVisualEditor(); }
     else { $("#editor").focus(); }
@@ -2045,22 +3640,37 @@
     if (state.dirty && !window.confirm(t("editor.unsaved_text"))) { return; }
     state.dirty = false;
     state.editing = false;
-    if (state.file) { renderNoteView(); showView("note"); }
+    setNoteEditingVisual(false);
+    if (state.file) { renderNoteView(); }
     else { showView("welcome"); }
   }
 
-  function saveFile() {
-    if (!state.file || state.dirty === false) { return; }
+  //: Two ways out of the editor, side by side: «ذخیره» keeps it open for more writing,
+  //: «ذخیره و بازگشت» writes and lands on the note. Both go through here so a save is one write.
+  function saveFile(leave) {
+    if (!state.file) { return; }
+    var back = leave === true;
+    if (state.dirty === false) {
+      // Nothing changed: leaving still leaves, saving alone just says so.
+      if (back) { renderNoteView(); showView("note"); state.editing = false; }
+      else { showToast(t("web.nothing_to_save"), "ok"); }
+      return;
+    }
     pushBusy();
-    call("vault.write_file", { path: state.file.path, content: $("#editor").value }).then(function () {
-      state.file.content = $("#editor").value;
+    var text = $("#editor").value;
+    call("vault.write_file", { path: state.file.path, content: text }).then(function () {
+      state.file.content = text;
       state.dirty = false;
       $("#dirty-indicator").hidden = true;
       showToast(t("web.saved"), "ok");
       loadIndex();
       renderNoteView();
-      showView("note");
-      state.editing = false;
+      if (back) {
+        state.editing = false;
+        setNoteEditingVisual(false);
+        var pane = $("#view-note");
+        if (pane) { pane.scrollTop = 0; }
+      }
     }).catch(function (err) { showToast(errorText(err), "error"); }).then(popBusy);
   }
 
@@ -2076,6 +3686,7 @@
     preview.dir = hasRtlChars(source) ? "rtl" : "ltr";
     hydrateCodeBlocks(preview);
     hydrateImages(preview);
+    bindImageActions(preview);
   }
 
   function applyFormat(action) {
@@ -2551,6 +4162,7 @@
         return;
       }
       node.src = URL.createObjectURL(blob);
+      if (node.tagName === "IMG") { node.setAttribute("data-image-uri", uri); }
       node.removeAttribute("data-uri-src");
     });
     $$("[data-blob-src]", root).forEach(function (node) {
@@ -2575,10 +4187,140 @@
           var name = path.split("/").pop();
           node.appendChild(document.createTextNode(" " + name));
         }
+        if (node.tagName === "IMG") { node.setAttribute("data-image-path", path); }
         node.removeAttribute("data-blob-src");
         node.removeAttribute("data-blob-fallback");
       });
     });
+  }
+
+  /**
+   * Images in a note are files in the vault: a click offers the two things one does with a
+   * picture — save it to disk and put it on the clipboard.
+   *
+   * The bytes are the ones the page already fetched; nothing new is read. Copying prefers the
+   * browser clipboard and falls back to the shell's native one (a QWebEngine page may refuse
+   * `clipboard.write` even on a secure scheme).
+   */
+  function bindImageActions(root) {
+    $$("img", root).forEach(function (img) {
+      if (img.__imageActions) { return; }
+      img.__imageActions = true;
+      img.classList.add("image-zoom");
+      img.title = t("image.hint");
+      img.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openImageModal(
+          img.getAttribute("data-image-path") || "",
+          img.getAttribute("data-image-uri") || "",
+          img.src,
+          img.getAttribute("alt") || ""
+        );
+      });
+    });
+  }
+
+  function imageBlobFor(path, uri) {
+    if (uri) {
+      try { return Promise.resolve(dataUriToBlob(uri)); } catch (e) { return Promise.resolve(null); }
+    }
+    if (path) { return fetchBlob(path); }
+    return Promise.resolve(null);
+  }
+
+  //: The clipboard takes PNG only; anything else is drawn once onto a canvas.
+  function imageToPng(blob) {
+    if (!blob || blob.type === "image/png") { return Promise.resolve(blob); }
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(blob);
+      var image = new Image();
+      image.onload = function () {
+        try {
+          var width = image.naturalWidth || image.width;
+          var height = image.naturalHeight || image.height;
+          if (!width || !height) { throw new Error("empty"); }
+          var canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          canvas.getContext("2d").drawImage(image, 0, 0, width, height);
+          canvas.toBlob(function (png) {
+            URL.revokeObjectURL(url);
+            if (png) { resolve(png); } else { reject(new Error("toBlob")); }
+          }, "image/png");
+        } catch (err) {
+          URL.revokeObjectURL(url);
+          reject(err);
+        }
+      };
+      image.onerror = function () { URL.revokeObjectURL(url); reject(new Error("decode")); };
+      image.src = url;
+    });
+  }
+
+  function copyImage(path, uri, blob) {
+    function done(ok) {
+      showToast(t(ok ? "image.copied" : "image.copy_failed"), ok ? "ok" : "error");
+      return ok;
+    }
+    function nativeCopy() {
+      if (window.__VAULT_SHELL__ && window.vaultShell && path) {
+        return window.vaultShell.native("copy_image", { path: path }).then(function (result) {
+          return done(!!(result && result.ok));
+        }).catch(function () { return done(false); });
+      }
+      return Promise.resolve(done(false));
+    }
+    //: In the shell the engine's clipboard promise can sit unanswered (it waits for a permission
+    //: that never comes), so the native clipboard is the first choice there; a browser uses its
+    //: own API, with a timeout so a silent refusal is a message instead of a dead button.
+    if (window.__VAULT_SHELL__ && window.vaultShell && path) { return nativeCopy(); }
+    if (!navigator.clipboard || !window.ClipboardItem) { return Promise.resolve(done(false)); }
+    var write = imageToPng(blob).then(function (png) {
+      return navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+    }).then(function () { return true; });
+    var timeout = new Promise(function (resolve) { window.setTimeout(function () { resolve(false); }, 2500); });
+    return Promise.race([write.catch(function () { return false; }), timeout]).then(done);
+  }
+
+  function openImageModal(path, uri, src, alt) {
+    var modal = buildModal(t("image.title"));
+    var picture = document.createElement("img");
+    picture.className = "image-modal";
+    picture.src = src;
+    picture.alt = alt || "";
+    modal.body.appendChild(picture);
+    var save = document.createElement("button");
+    save.type = "button";
+    save.textContent = t("image.save");
+    save.addEventListener("click", function () {
+      imageBlobFor(path, uri).then(function (blob) {
+        if (!blob) { showToast(t("error.ERROR"), "error"); return; }
+        var name = path ? path.split("/").pop() : (alt || "image") + ".png";
+        var url = URL.createObjectURL(blob);
+        var link = document.createElement("a");
+        link.href = url;
+        link.download = name;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+      });
+    });
+    var copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "primary";
+    copy.textContent = t("image.copy");
+    copy.addEventListener("click", function () {
+      imageBlobFor(path, uri).then(function (blob) {
+        if (!blob) { showToast(t("error.ERROR"), "error"); return; }
+        copyImage(path, uri, blob);
+      });
+    });
+    modal.actions.appendChild(save);
+    modal.actions.appendChild(copy);
+    addCloseButton(modal);
+    openModal(modal.root);
   }
 
   /* --------------------------------------------------------- sensitivity */
@@ -2682,9 +4424,14 @@
     var isDir = !!entry.is_dir;
     var wasOpen = !!(state.file && state.file.path === entry.path);
     return call("vault.file_ops", {
-      op: "delete", src: entry.path, recursive: isDir
+      op: "delete", src: entry.path, recursive: isDir,
+      //: A note takes the pictures only it used with it; another note's picture stays.
+      purge_orphans: !isDir
     }).then(function (result) {
       showToast(t("web.deleted_n", { count: (result && result.affected) || 1 }), "ok");
+      if (result && result.purged) {
+        showToast(t("web.deleted_with_orphans", { count: result.purged }), "ok");
+      }
       if (wasOpen) { state.file = null; }
       var target = isDir && state.cwd && state.cwd.indexOf(entry.path) === 0 ? "/" : state.cwd;
       // loadFolder() ends with showView("folder"); the welcome view is restored afterwards when
@@ -2719,8 +4466,10 @@
     closeContextMenu();
     var menu = document.createElement("div");
     menu.className = "context-menu";
-    menu.style.insetInlineStart = x + "px";
-    menu.style.top = y + "px";
+    //: Client coordinates are physical: `inset-inline-start` in an RTL page put the menu a whole
+    //: window away from the pointer (right: x px), so the menu floated at the far left.
+    menu.style.left = Math.max(8, Math.min(x, window.innerWidth - 230)) + "px";
+    menu.style.top = Math.max(8, Math.min(y, window.innerHeight - 260)) + "px";
     function item(label, handler) {
       var button = document.createElement("button");
       button.type = "button";
@@ -2782,6 +4531,7 @@
       renderSearchResults(result.results || []);
       $("#search-status").textContent = t("web.results_count", { count: result.count || 0 });
       showView("search");
+      restorePreviewAfterRender();
     }).catch(function (err) {
       $("#search-status").textContent = err.code === "PROVIDER_UNAVAILABLE"
         ? t("search.semantic_unavailable", { reason: (err.details && err.details.reason) || "" })
@@ -2817,9 +4567,14 @@
         snippet.textContent = hit.snippet;
         li.appendChild(snippet);
       }
-      li.addEventListener("click", function () { navigateNote("/" + path.replace(/^\//, "")); });
+      li.addEventListener("click", function (ev) {
+        rowClicked(li, "/" + path.replace(/^\//, ""), ev);
+      });
+      li.addEventListener("dblclick", function () {
+        navigateNote("/" + path.replace(/^\//, ""));
+      });
+      li.__entry = entryRef(hit);
       bindRowMenu(li, hit);
-      attachImagePreview(li, entryRef(hit));
       list.appendChild(li);
     });
   }
@@ -3025,6 +4780,11 @@
   function startAutoLock() { window.setInterval(updateAutoLockLabel, 1000); }
 
   function connectEvents() {
+    if (window.__VAULT_SHELL__) {
+      // The bridge carries the events (a custom scheme cannot stream Server-Sent Events).
+      window.__vaultShellEvent = handleEvent;
+      return;
+    }
     if (state.eventAbort) { state.eventAbort.abort(); }
     var controller = new AbortController();
     state.eventAbort = controller;
@@ -3067,6 +4827,7 @@
     if (event.event === "log") {
       // the web UI has no log panel; the tray and the desktop app own that view
     } else if (event.event === "data_changed") {
+      state.refCache = {};
       loadIndex();
       //: The badge and the card list follow a write made anywhere (this tab, the desktop app, an
       //: agent), which is what makes "I read them on the desktop" land here without a reload.
@@ -3108,7 +4869,6 @@
     $("#learn-upcoming").textContent = "";
     $("#learn-card").hidden = true;
     renderLearnBadge();
-    hideImagePreview();
     state.activity = [];
     var banner = $("#activity-banner");
     if (banner) { banner.hidden = true; }
@@ -3274,7 +5034,9 @@
     if (!panel) { return; }
     panel.classList.add("open");
     var backdrop = $("#mobile-backdrop");
-    if (backdrop) { backdrop.hidden = false; }
+    //: The dim backdrop belongs to the phone drawer; a floating sidebar on the desktop stays
+    //: readable over the page instead of darkening everything behind it.
+    if (backdrop) { backdrop.hidden = window.innerWidth > 860; }
   }
 
   function closeMobilePanels() {
@@ -3310,6 +5072,78 @@
     var takeButton = $("#btn-take-control");
     if (takeButton) { takeButton.addEventListener("click", doTakeControl); }
     $("#btn-theme").addEventListener("click", toggleTheme);
+    var folderTab = $("#tab-folders");
+    if (folderTab) { folderTab.addEventListener("click", function () { setSidebarTab("folders"); }); }
+    var tagTab = $("#tab-tags");
+    if (tagTab) { tagTab.addEventListener("click", function () { setSidebarTab("tags"); }); }
+    var searchTab = $("#tab-search");
+    if (searchTab) { searchTab.addEventListener("click", function () { setSidebarTab("search"); }); }
+    var tagSearch = $("#tag-search");
+    if (tagSearch) { tagSearch.addEventListener("input", renderTagChips); }
+    try {
+      setSidebarTab(localStorage.getItem("vault_sidebar_tab") || "folders");
+    } catch (e) { setSidebarTab("folders"); }
+    var pinButton = $("#btn-pin-sidebar");
+    if (pinButton) {
+      pinButton.addEventListener("click", function () { setSidebarPinned(!state.sidebarPinned); });
+    }
+    try {
+      state.sidebarPinned = localStorage.getItem("vault_sidebar_pinned") !== "0";
+    } catch (e) { state.sidebarPinned = true; }
+    try {
+      state.previewPinned = localStorage.getItem("vault_preview_pinned") !== "0";
+    } catch (e) { state.previewPinned = true; }
+    applySidebarMode();
+    var backButton = $("#btn-back");
+    if (backButton) {
+      backButton.addEventListener("click", function () {
+        //: The browser's own history, exactly like its Back button; a fresh view falls back home.
+        if (window.history.length > 1) { window.history.back(); }
+        else { window.location.hash = "#/folder/"; }
+      });
+    }
+    var editorPreview = $("#btn-editor-preview");
+    if (editorPreview) {
+      editorPreview.addEventListener("click", function () {
+        state.preview = !state.preview;
+        editorPreview.setAttribute("aria-pressed", state.preview ? "true" : "false");
+        editorPreview.classList.toggle("active", state.preview);
+        updatePreview();
+      });
+    }
+    var previewButton = $("#btn-preview");
+    if (previewButton) {
+      previewButton.addEventListener("click", function () { setPreviewOpen(!state.previewOpen); });
+    }
+    var previewPin = $("#btn-pin-preview");
+    if (previewPin) {
+      previewPin.addEventListener("click", function () {
+        setPreviewPinned(!state.previewPinned);
+      });
+    }
+    var previewClose = $("#btn-preview-close");
+    if (previewClose) {
+      previewClose.addEventListener("click", function () { setPreviewOpen(false); });
+    }
+    bindResizer();
+    bindNoteSplitter();
+    bindDragSelect();
+    var multiDelete = $("#btn-multi-delete");
+    if (multiDelete) { multiDelete.addEventListener("click", deleteSelected); }
+    var multiClear = $("#btn-multi-clear");
+    if (multiClear) { multiClear.addEventListener("click", clearMulti); }
+    syncPreviewLayout();
+    if (window.__VAULT_SHELL__ && window.vaultShell) {
+      // Native-only surfaces stay one click away: settings, the Joplin importer and the activity
+      // log are Qt dialogs (they need the filesystem and the tray), not page panels.
+      var settingsButton = $("#btn-settings");
+      if (settingsButton) {
+        settingsButton.hidden = false;
+        settingsButton.addEventListener("click", function () {
+          window.vaultShell.native("settings");
+        });
+      }
+    }
     $("#global-search-form").addEventListener("submit", function (ev) {
       ev.preventDefault();
       runSearch();
@@ -3322,36 +5156,163 @@
     var backdrop = $("#mobile-backdrop");
     if (backdrop) { backdrop.addEventListener("click", closeMobilePanels); }
     $("#global-search-form").addEventListener("submit", function (ev) { ev.preventDefault(); runSearch(); });
+    var recentsButton = $("#btn-recents");
+    if (recentsButton) { recentsButton.addEventListener("click", showRecents); }
+    var spotlightInput = $("#spotlight-input");
+    var spotlightBox = $("#spotlight");
+    if (spotlightBox) {
+      spotlightBox.addEventListener("click", function (ev) {
+        if (ev.target === spotlightBox) { closeSpotlight(); }
+      });
+    }
+    if (spotlightInput) {
+      spotlightInput.addEventListener("input", function () {
+        if (state.spotlight.timer) { window.clearTimeout(state.spotlight.timer); }
+        state.spotlight.timer = window.setTimeout(function () {
+          state.spotlight.timer = null;
+          spotlightSearch(spotlightInput.value);
+        }, 140);
+      });
+      spotlightInput.addEventListener("keydown", function (ev) {
+        if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+          ev.preventDefault();
+          var count = state.spotlight.items.length;
+          if (!count) { return; }
+          var step = ev.key === "ArrowDown" ? 1 : -1;
+          state.spotlight.index = (state.spotlight.index + step + count) % count;
+          renderSpotlightResults(state.spotlight.items);
+        } else if (ev.key === "Enter") {
+          ev.preventDefault();
+          var hit = state.spotlight.items[state.spotlight.index];
+          if (hit) {
+            closeSpotlight();
+            var path = hit.logical_path || hit.path || "";
+            navigateNote("/" + path.replace(/^\/+/, ""));
+          }
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          closeSpotlight();
+        }
+      });
+    }
+    var appMenuButton = $("#btn-app-menu");
+    if (appMenuButton) {
+      appMenuButton.addEventListener("click", function () {
+        var rect = appMenuButton.getBoundingClientRect();
+        var menu = $("#app-menu");
+        if (menu) {
+          //: A floating card under its button, kept inside the window (RTL or not).
+          menu.style.top = Math.round(rect.bottom + 6) + "px";
+          menu.style.left = Math.round(Math.max(8, Math.min(rect.left, window.innerWidth - 240))) + "px";
+        }
+        toggleMenu("#app-menu", "#btn-app-menu");
+      });
+    }
+    var appMenu = $("#app-menu");
+    if (appMenu) {
+      appMenu.addEventListener("click", function (ev) {
+        var entry = ev.target.closest("[data-menu-action]");
+        if (entry) { runAppMenu(entry.getAttribute("data-menu-action")); }
+      });
+    }
+    document.addEventListener("click", function (ev) {
+      if (ev.target.closest("#app-menu") || ev.target.closest("#btn-app-menu") ||
+          ev.target.closest("#new-menu") || ev.target.closest("#btn-new-menu")) { return; }
+      closeMenus();
+    });
+    //: A floating sidebar closes when the page outside it is clicked (pinned it is part of the
+    //: layout, so there is nothing to dismiss).
+    document.addEventListener("click", function (ev) {
+      if (state.sidebarPinned) { return; }
+      var panel = $("#panel-left");
+      if (!panel || !panel.classList.contains("open")) { return; }
+      if (panel.contains(ev.target) || ev.target.closest("#btn-menu")) { return; }
+      closeMobilePanels();
+    });
+    //: The same model for the preview: unpinned it floats, and a click outside it puts it away.
+    //: A click on a list row is the preview's own input (it selects and previews), so it counts as
+    //: inside; the panel's own pin/close buttons are inside as well.
+    document.addEventListener("click", function (ev) {
+      if (state.previewPinned) { return; }
+      var panel = $("#panel-right");
+      if (!state.previewOpen || !panel) { return; }
+      if (panel.contains(ev.target)) { return; }
+      if (ev.target.closest && (ev.target.closest("#btn-preview") ||
+          ev.target.closest("#notes-list") || ev.target.closest("#recents-list") ||
+          ev.target.closest("#tag-results") || ev.target.closest("#global-results"))) { return; }
+      setPreviewOpen(false);
+    });
+    //: The passage action follows the selection and disappears with it (or when the page moves).
+    document.addEventListener("selectionchange", function () {
+      if (state.view !== "note") { return; }
+      window.setTimeout(showExcerptBubble, 10);
+    });
+    document.addEventListener("scroll", hideExcerptBubble, true);
     var searchKind = $("#search-kind");
     if (searchKind) {
       searchKind.value = state.searchKind;
       searchKind.addEventListener("change", function () { state.searchKind = searchKind.value; });
     }
-    $("#filter-input").addEventListener("input", function () {
-      if (state.session && state.session.locked) { return; }
-      call("vault.list_folder", { path: state.cwd }).then(function (result) {
-        renderFileList(result.entries);
-      });
-    });
-    // Arrow keys walk the centre note list (the sidebar list was removed).
+    // Arrow keys walk the visible list — folder notes, tag hits or search hits — and the preview
+    // beside it follows the selection. Home/End/PageUp/PageDown make long lists quick to cross.
     document.addEventListener("keydown", function (ev) {
       var tag = (document.activeElement && document.activeElement.tagName) || "";
-      if (tag === "INPUT" || tag === "TEXTAREA") { return; }
-      var items = $$("#notes-list li");
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") { return; }
+      var items = previewRows();
       if (!items.length) { return; }
-      if (ev.key === "ArrowDown") { selectIndex(Math.min(items.length - 1, state.selectedIndex + 1)); ev.preventDefault(); }
-      else if (ev.key === "ArrowUp") { selectIndex(Math.max(0, state.selectedIndex - 1)); ev.preventDefault(); }
-      else if (ev.key === "Enter" && state.selectedIndex >= 0) {
-        var entry = state.files && state.files[state.selectedIndex];
-        if (entry) { navigateNote(entry.path); }
+      var last = items.length - 1;
+      var current = state.selectedIndex < 0 ? -1 : state.selectedIndex;
+      if (ev.key === "ArrowDown") {
+        selectIndex(Math.min(last, current + 1));
+        ev.preventDefault();
+      } else if (ev.key === "ArrowUp") {
+        selectIndex(Math.max(0, current < 0 ? 0 : current - 1));
+        ev.preventDefault();
+      } else if (ev.key === "Home") {
+        selectIndex(0);
+        ev.preventDefault();
+      } else if (ev.key === "End") {
+        selectIndex(last);
+        ev.preventDefault();
+      } else if (ev.key === "PageDown") {
+        selectIndex(Math.min(last, (current < 0 ? 0 : current) + 10));
+        ev.preventDefault();
+      } else if (ev.key === "PageUp") {
+        selectIndex(Math.max(0, (current < 0 ? 0 : current) - 10));
+        ev.preventDefault();
+      } else if (ev.key === "Enter" && current >= 0) {
+        var entry = selectedEntry();
+        if (entry && entry.path) { navigateNote(entry.path); }
       }
     });
     ["#btn-new-note", "#btn-new-note-side"].forEach(function (selector) {
       var button = $(selector);
-      if (button) { button.addEventListener("click", function () { askNewNote(); }); }
+      if (button) {
+        button.addEventListener("click", function () { closeMenus(); askNewNote(); });
+      }
     });
+    $$(".breadcrumbs").forEach(function (nav) {
+      nav.addEventListener("wheel", function (ev) {
+        if (Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) { return; }
+        var rtl = document.documentElement.dir === "rtl";
+        nav.scrollLeft += (rtl ? -1 : 1) * ev.deltaY;
+        ev.preventDefault();
+      }, { passive: false });
+    });
+    var newOpen = $("#btn-new-menu");
+    if (newOpen) { newOpen.addEventListener("click", function () { toggleMenu("#new-menu", "#btn-new-menu"); }); }
     var newFolderButton = $("#btn-new-folder");
-    if (newFolderButton) { newFolderButton.addEventListener("click", function () { askNewFolder(); }); }
+    if (newFolderButton) {
+      newFolderButton.addEventListener("click", function () { closeMenus(); askNewFolder(); });
+    }
+    var newCredential = $("#btn-new-credential");
+    if (newCredential) {
+      newCredential.addEventListener("click", function () { runAppMenu("new_credential"); });
+    }
+    var newCard = $("#btn-new-card");
+    if (newCard) {
+      newCard.addEventListener("click", function () { runAppMenu("new_card"); });
+    }
     var imageInput = $("#image-input");
     if (imageInput) {
       imageInput.addEventListener("change", function () {
@@ -3378,7 +5339,8 @@
       $("#dirty-indicator").hidden = false;
       updatePreview();
     });
-    $("#btn-save").addEventListener("click", saveFile);
+    $("#btn-save").addEventListener("click", function () { saveFile(false); });
+    $("#btn-save-back").addEventListener("click", function () { saveFile(true); });
     $("#btn-cancel").addEventListener("click", cancelEdit);
     $("#btn-note-edit-top").addEventListener("click", enterEditMode);
     var learnTop = $("#btn-note-learn-top");
@@ -3392,6 +5354,34 @@
     $("#btn-learn-open").addEventListener("click", function () {
       if (state.learnCard) { navigateNote(state.learnCard.path); }
     });
+    var noteMenu = $("#note-menu");
+    var noteMenuButton = $("#btn-note-menu");
+    if (noteMenu && noteMenuButton) {
+      noteMenuButton.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        noteMenu.hidden = !noteMenu.hidden;
+        noteMenuButton.setAttribute("aria-expanded", noteMenu.hidden ? "false" : "true");
+      });
+      document.addEventListener("click", function (ev) {
+        if (noteMenu.hidden) { return; }
+        if (noteMenu.contains(ev.target) || noteMenuButton.contains(ev.target)) { return; }
+        noteMenu.hidden = true;
+        noteMenuButton.setAttribute("aria-expanded", "false");
+      });
+      noteMenu.addEventListener("click", function (ev) {
+        //: A menu entry is one gesture: choose it, and the menu goes away.
+        if (ev.target.closest("button")) {
+          noteMenu.hidden = true;
+          noteMenuButton.setAttribute("aria-expanded", "false");
+        }
+      });
+    }
+    var noteEmoji = $("#btn-note-emoji");
+    if (noteEmoji) {
+      noteEmoji.addEventListener("click", function () {
+        if (state.file) { editEmoji({ path: state.file.path, name: state.file.name, emoji: state.file.emoji }); }
+      });
+    }
     var renameTop = $("#btn-note-rename-top");
     if (renameTop) {
       renameTop.addEventListener("click", function () {
@@ -3496,20 +5486,54 @@
       });
     }
     $$(".lang-select").forEach(function (select) {
-      select.addEventListener("change", function () { setLanguage(select.value); });
+      select.addEventListener("change", function () {
+        setLanguage(select.value);
+        if (window.__VAULT_SHELL__ && window.vaultShell) {
+          // Menus, dialogs and the tray follow the page's choice.
+          window.vaultShell.native("language", { lang: select.value });
+        }
+      });
     });
     document.addEventListener("click", function (ev) { if (!ev.target.closest(".context-menu")) { closeContextMenu(); } });
     document.addEventListener("keydown", function (ev) {
-      if (ev.key === "Escape") { closeContextMenu(); closeAllModals(); closeMobilePanels(); }
+      if (ev.key === "Escape") {
+        closeContextMenu(); closeAllModals(); closeMobilePanels(); closeMenus();
+        closeSpotlight();
+        var menu = $("#note-menu");
+        if (menu && !menu.hidden) {
+          menu.hidden = true;
+          var button = $("#btn-note-menu");
+          if (button) { button.setAttribute("aria-expanded", "false"); }
+        }
+        if (Object.keys(state.multi).length) { clearMulti(); }
+      }
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") { ev.preventDefault(); if (state.editing) { saveFile(); } }
+      //: Ctrl/Cmd+Enter is the keyboard form of «ذخیره و بازگشت».
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter" && state.editing) {
+        ev.preventDefault();
+        saveFile(true);
+      }
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "l") { ev.preventDefault(); $("#btn-lock").click(); }
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f") { ev.preventDefault(); $("#global-search").focus(); }
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+        ev.preventDefault(); openSpotlight(); return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f") {
+        ev.preventDefault(); focusSearchTab();
+      }
       if (ev.key === "/" && document.activeElement.tagName !== "INPUT" && document.activeElement.tagName !== "TEXTAREA") {
-        ev.preventDefault(); $("#global-search").focus();
+        ev.preventDefault(); focusSearchTab();
       }
     });
     ["click", "keydown", "mousemove"].forEach(function (name) {
-      document.addEventListener(name, function () { state.lastActivity = Date.now(); }, { passive: true });
+      document.addEventListener(name, function () {
+        state.lastActivity = Date.now();
+        // The vault's idle timer is the process's, not this page's: typing and clicking must
+        // count as activity, or a long edit would auto-lock and throw the text away.
+        if (window.__VAULT_SHELL__ && window.vaultShell && Date.now() - lastTouchSent > 60000) {
+          lastTouchSent = Date.now();
+          window.vaultShell.native("touch");
+        }
+      }, { passive: true });
     });
     window.addEventListener("hashchange", function () { if (state.token) { applyRoute(); } });
     window.addEventListener("beforeunload", function (ev) {
@@ -3530,6 +5554,14 @@
   function init() {
     try { state.lang = sessionStorage.getItem(LANG_KEY) || "fa"; } catch (e) { state.lang = "fa"; }
     try { state.theme = localStorage.getItem(THEME_KEY) || "dark"; } catch (e) { state.theme = "dark"; }
+    // Dates follow the interface language until the user chooses otherwise (Persian → Jalali).
+    try {
+      state.calendar = localStorage.getItem(CALENDAR_KEY) ||
+        (state.lang === "fa" ? "jalali" : "gregorian");
+    } catch (e) { state.calendar = state.lang === "fa" ? "jalali" : "gregorian"; }
+    try { state.previewOpen = localStorage.getItem(PREVIEW_KEY) !== "0"; } catch (e) { state.previewOpen = true; }
+    try { setFont(localStorage.getItem(FONT_KEY) || ""); } catch (e) { /* ignore */ }
+    try { state.visualDefault = localStorage.getItem(VISUAL_KEY) === "1"; } catch (e) { /* ignore */ }
     applyDirection();
     applyTheme();
     readTokenFromHash();
@@ -3566,6 +5598,57 @@
       }
       return enterApp();
     }).catch(function () { showLogin(t("error.ERROR")); });
+  }
+
+  /* --------------------------------------------------------- desktop shell */
+  //: The Qt shell drives the page with these calls (menu, tray, language, theme). The bindings
+  //: are also used by `native("open")` → the controller → `open_page`, so a note opened from
+  //: the tray lands on the same route the user would click.
+  window.vaultShellApp = {
+    openPath: function (path) {
+      var clean = "/" + String(path || "").replace(/^\/+/, "");
+      window.location.hash = "#/note" + clean;
+    },
+    openFolder: function (path) {
+      var clean = "/" + String(path || "").replace(/^\/+/, "");
+      window.location.hash = "#/folder" + clean;
+    },
+    refresh: function () {
+      loadSession().then(refreshStatusBar).catch(function () { return null; });
+      return loadIndex().catch(function () { return null; });
+    },
+    status: refreshStatusBar,
+    isDirty: function () { return !!state.dirty; },
+    viewName: function () { return state.view; },
+    selectRow: function (index) { selectIndex(Number(index) || 0); },
+    setLanguage: setLanguage,
+    setCalendar: setCalendar,
+    setPreviewPrefs: function (open, width, noteHeight, sidebarPinned, pinned) {
+      if (typeof open === "boolean") { state.previewOpen = open; }
+      if (typeof pinned === "boolean") { state.previewPinned = pinned; }
+      if (typeof width === "number" && width > 0) { applyPreviewWidth(width); }
+      if (typeof noteHeight === "number" && noteHeight > 0) { applyNoteHeight(noteHeight); }
+      if (typeof sidebarPinned === "boolean") {
+        state.sidebarPinned = sidebarPinned;
+        applySidebarMode();
+        if (!sidebarPinned) { closeMobilePanels(); }
+      }
+      syncPreviewLayout();
+    },
+    setFont: setFont,
+    setVisualEditorDefault: function (on) { state.visualDefault = !!on; },
+    setTheme: function (mode) {
+      state.theme = mode === "light" ? "light" : "dark";
+      applyTheme();
+      try { localStorage.setItem(THEME_KEY, state.theme); } catch (e) { /* ignore */ }
+    },
+    focusSearch: function () { var box = $("#global-search"); if (box) { box.focus(); } },
+    currentFolder: function () { return state.cwd || "/"; }
+  };
+  if (window.__VAULT_SHELL__) {
+    // The bridge carries events (no Server-Sent Events over a custom scheme); the shell may push
+    // one before `connectEvents` runs, so the sink exists from the start.
+    window.__vaultShellEvent = function (event) { handleEvent(event); };
   }
 
   if (document.readyState === "loading") {

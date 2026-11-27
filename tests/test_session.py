@@ -443,6 +443,94 @@ class MoveReferencesTest(unittest.TestCase):
         self.assertEqual(result["references_updated"], 1)
 
 
+class FindReferencesTest(unittest.TestCase):
+    """The read-only twin of the rename scan: which notes point at this file?"""
+
+    def setUp(self) -> None:
+        self.session = tmp_vault()
+        self.session.mkdir("attachments")
+        self.session.write_file("attachments/pic.png", b"\x89PNG\r\n\x1a\n not text")
+        self.session.write_file(
+            "notes/embed.md", b"![pic](vault:/attachments/pic.png)\n"
+        )
+        self.session.write_file(
+            "notes/relative.md", b"![pic](../attachments/pic.png)\n"
+        )
+        self.session.write_file("notes/bare.md", b"see pic.png here\n")
+        self.session.write_file("notes/other.md", b"nothing to see\n")
+
+    def tearDown(self) -> None:
+        self.session.close()
+
+    def _paths(self) -> list[str]:
+        return sorted(
+            item["path"] for item in self.session.find_references("attachments/pic.png")["references"]
+        )
+
+    def test_the_vault_path_the_relative_path_and_the_bare_name_all_match(self) -> None:
+        self.assertEqual(self._paths(), ["notes/bare.md", "notes/embed.md", "notes/relative.md"])
+
+    def test_the_file_itself_is_not_a_reference(self) -> None:
+        self.assertNotIn("attachments/pic.png", self._paths())
+
+    def test_an_unreferenced_file_has_no_references(self) -> None:
+        self.session.write_file("attachments/unused.png", b"png")
+        self.assertEqual(self.session.find_references("attachments/unused.png")["references"], [])
+
+    def test_a_lookalike_name_is_not_a_reference(self) -> None:
+        self.session.write_file("notes/lookalike.md", b"see data.png here\n")
+        self.assertNotIn("notes/lookalike.md", self._paths())
+
+    def test_a_gated_note_is_not_listed(self) -> None:
+        """Its text may not be read here, so the listing stays silent about it."""
+        self.session.write_file("notes/hidden.md", b"![x](vault:/attachments/pic.png)\n")
+        self.session.set_sensitivity("notes/hidden.md", "secret")
+        self.assertNotIn("notes/hidden.md", self._paths())
+
+
+class OrphanAttachmentsTest(unittest.TestCase):
+    """Attachments nothing uses can be purged; a note delete takes its exclusive pictures."""
+
+    def setUp(self) -> None:
+        self.session = tmp_vault()
+        self.session.mkdir("attachments")
+        self.session.write_file("attachments/used.png", b"png")
+        self.session.write_file("attachments/unused.png", b"png")
+        self.session.write_file("attachments/shared.png", b"png")
+        self.session.write_file("notes/a.md", b"![u](vault:/attachments/used.png)\n"
+                                             b"![s](vault:/attachments/shared.png)\n")
+        self.session.write_file("notes/b.md", b"![s](../attachments/shared.png)\n")
+
+    def tearDown(self) -> None:
+        self.session.close()
+
+    def test_only_the_unreferenced_attachment_is_an_orphan(self) -> None:
+        self.assertEqual(self.session.orphan_attachments(), ["attachments/unused.png"])
+
+    def test_a_reference_from_a_secret_note_still_counts(self) -> None:
+        """A picture a gated note uses must never be purged as unused."""
+        self.session.write_file("secrets/s.md", b"![x](vault:/attachments/unused.png)\n")
+        self.session.set_sensitivity("secrets/s.md", "secretfile")
+        self.assertEqual(self.session.orphan_attachments(), [])
+
+    def test_purge_deletes_only_the_orphans(self) -> None:
+        result = self.session.purge_orphan_attachments()
+        self.assertEqual(result["deleted"], 1)
+        self.assertEqual(result["paths"], ["attachments/unused.png"])
+        with self.assertRaises(Exception):
+            self.session.index.require_file("attachments/unused.png")
+        self.assertIsNotNone(self.session.index.require_file("attachments/used.png"))
+
+    def test_exclusive_attachments_follow_a_note_delete(self) -> None:
+        self.assertEqual(
+            self.session.attachments_only_used_by("notes/a.md"), ["attachments/used.png"]
+        )
+        self.assertEqual(self.session.attachments_only_used_by("notes/b.md"), [])
+        self.assertNotIn(
+            "attachments/shared.png", self.session.attachments_only_used_by("notes/a.md")
+        )
+
+
 class VerifyBlobsTest(unittest.TestCase):
     """The integrity check decrypts the whole vault, so it lives in the session and reports progress."""
 

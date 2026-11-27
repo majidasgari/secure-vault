@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QFontDatabase
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -226,6 +226,28 @@ class SettingsDialog(QDialog):
         self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
         form.addRow(self._theme_label(), self.theme_combo)
 
+        self.calendar_combo = QComboBox(page)
+        self.calendar_combo.addItem("", "jalali")
+        self.calendar_combo.addItem("", "gregorian")
+        calendar_index = self.calendar_combo.findData(
+            self._controller.calendar_preference()
+        )
+        if calendar_index >= 0:
+            self.calendar_combo.setCurrentIndex(calendar_index)
+        form.addRow(self._label("settings.calendar"), self.calendar_combo)
+
+        #: Any family the device has (the dialog lists them all; the page applies it). The first
+        #: entry is the built-in stack, which keeps the bundled Vazirmatn for Persian.
+        self.font_combo = QComboBox(page)
+        self.font_combo.addItem("", "")
+        for family in sorted(QFontDatabase.families(), key=str.casefold):
+            self.font_combo.addItem(family, family)
+        current_font = str(self._controller.config.data.get("font", "") or "")
+        font_index = self.font_combo.findData(current_font) if current_font else 0
+        self.font_combo.setCurrentIndex(max(0, font_index))
+        self.font_combo.currentIndexChanged.connect(self._on_font_changed)
+        form.addRow(self._label("settings.font"), self.font_combo)
+
         home_row = QHBoxLayout()
         self.home_edit = QLineEdit(str(self._controller.vault_home), page)
         self.home_edit.setReadOnly(True)
@@ -271,6 +293,16 @@ class SettingsDialog(QDialog):
         self.verify_button = QPushButton(page)
         self.verify_button.clicked.connect(self._verify)
         form.addRow(self.verify_button)
+
+        #: The purge action scans every note (unused = no reference anywhere), so it runs on
+        #: demand and asks before deleting anything.
+        self.orphan_hint = QLabel(page)
+        self.orphan_hint.setWordWrap(True)
+        self.orphan_hint.setEnabled(False)
+        form.addRow(self._label("settings.orphans"), self.orphan_hint)
+        self.orphan_button = QPushButton(page)
+        self.orphan_button.clicked.connect(self._purge_orphans)
+        form.addRow(self.orphan_button)
         self.tabs.addTab(page, "")
 
     def _build_semantic(self) -> None:
@@ -517,7 +549,10 @@ class SettingsDialog(QDialog):
         else:
             self.web_url.setText(i18n.tr("common.dash"))
         form.addRow(self._label("settings.web_url"), self.web_url)
-        self.tabs.addTab(page, "")
+        if getattr(self._controller, "ui_mode", "classic") != "shell":
+            # The embedded page needs no listener; the tab stays built (the save path reads its
+            # widgets) but is hidden where a separate web UI does not exist.
+            self.tabs.addTab(page, "")
 
     def _build_fingerprint(self) -> None:
         """Build the quick-unlock (fingerprint) tab.
@@ -696,6 +731,15 @@ class SettingsDialog(QDialog):
             except Exception:  # noqa: BLE001 - cosmetic
                 pass
 
+    def _on_font_changed(self) -> None:
+        """Apply the font choice immediately, like the appearance choice."""
+        setter = getattr(self._controller, "set_font", None)
+        if callable(setter):
+            try:
+                setter(str(self.font_combo.currentData() or ""))
+            except Exception:  # noqa: BLE001 - cosmetic
+                pass
+
     def _open_home(self) -> None:
         """Open the vault home in the desktop file manager."""
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._controller.vault_home)))
@@ -716,6 +760,49 @@ class SettingsDialog(QDialog):
                 bad=len(result.get("bad", [])),
             ),
         )
+
+    def _purge_orphans(self) -> None:
+        """Count the attachments no note references, then delete them after a confirmation."""
+        from PySide6.QtWidgets import QApplication
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            listed = self._controller.dispatch_ui("vault.orphan_attachments", {})
+        except Exception as exc:  # noqa: BLE001 - show a friendly error
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(
+                self,
+                i18n.tr("settings.orphans"),
+                i18n.tr("settings.orphan_scan_failed", error=str(exc)),
+            )
+            return
+        QApplication.restoreOverrideCursor()
+        count = int(listed.get("count") or 0)
+        if count == 0:
+            QMessageBox.information(
+                self, i18n.tr("settings.orphans"), i18n.tr("settings.orphans_none")
+            )
+            return
+        choice = QMessageBox.question(
+            self,
+            i18n.tr("settings.purge_orphans"),
+            i18n.tr("settings.purge_confirm", count=count),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if choice != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            result = self._controller.dispatch_ui("vault.purge_orphans", {})
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, i18n.tr("settings.orphans"), str(exc))
+            return
+        QMessageBox.information(
+            self,
+            i18n.tr("settings.orphans"),
+            i18n.tr("settings.purged", count=int(result.get("deleted") or 0)),
+        )
+        self._controller.hub.notify()
 
     def _index_now(self) -> None:
         """Persist the settings, then rebuild the semantic index in the background."""
@@ -841,6 +928,8 @@ class SettingsDialog(QDialog):
         """Persist the settings through the service."""
         language = self.language_combo.currentData()
         self._controller.set_language(str(language))
+        self._controller.set_calendar(str(self.calendar_combo.currentData()))
+        self._controller.set_font(str(self.font_combo.currentData() or ""))
         db_path = self.db_path_edit.text().strip()
         if db_path and is_within(Path(db_path), self._controller.vault_home):
             QMessageBox.warning(
@@ -929,6 +1018,11 @@ class SettingsDialog(QDialog):
             self.level_combo.setItemText(index, i18n.tr(_LEVEL_KEYS[level]))
         self.open_home_button.setText(i18n.tr("settings.open_folder"))
         self.verify_button.setText(i18n.tr("settings.verify"))
+        self.orphan_button.setText(i18n.tr("settings.purge_orphans"))
+        self.orphan_hint.setText(i18n.tr("settings.orphans_hint"))
+        self.font_combo.setItemText(0, i18n.tr("settings.font_default"))
+        self.calendar_combo.setItemText(0, i18n.tr("settings.calendar_jalali"))
+        self.calendar_combo.setItemText(1, i18n.tr("settings.calendar_gregorian"))
         self.threshold_hint.setText(i18n.tr("settings.plain_threshold_hint"))
         for position, mode in enumerate(CHUNK_MODES):
             self.chunk_combo.setItemText(position, i18n.tr(f"semantic.chunk_{mode}"))

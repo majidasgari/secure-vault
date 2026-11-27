@@ -51,10 +51,11 @@ while `secret`/`secretfile` content stays hidden.
 * Two-way S3 sync with a cooperative write lock, **restore-from-S3** (adopt the vault
   that is already in the bucket, `secure-vault-import` on headless machines) and safety
   rails that refuse to mirror one vault onto another (docs/SYNC.md §8/§9).
-* The **tray is the always-on shell**: it starts the web UI automatically in-process,
-  gates `secret`/`secretfile` reads with a Copy dialog, and always shows which file is
-  being read right now (activity feed + tooltip + SSE). The Qt markdown editor is
-  bidi-correct per block and can open the current note in the browser.
+* The **desktop window is the web UI**, hosted in Qt (`vault://app` + an in-process bridge):
+  the same page, no browser tab, no port and no token. The **tray** is the always-on shell:
+  it gates `secret`/`secretfile` reads with a Copy dialog and always shows which file is
+  being read right now (activity feed + tooltip). Secret text and pictures open in the native
+  viewer; the page never receives them.
 * The GUI has **not** been verified on a real screen yet — only headless/offscreen.
   Fonts, RTL, tray, notifications and the KDE menu icon must be checked by hand.
 * **Windows is supported**: the same source tree runs on Windows 10+ (the daemon uses a
@@ -242,7 +243,11 @@ The repository also carries a small worked example of a *second* MCP server on t
 session — `tools/max_profile_mcp.py` serves one vault subtree read-only, with no storage of
 its own — as a template for narrow, purpose-built bridges.
 
-## Using it from a browser (web UI)
+## Using it from a browser (standalone web UI)
+
+> The desktop app no longer needs this: `python -m vault` embeds the same page in its own
+> window. This section is for the standalone server (browser autofill, tests, or a machine
+> with no display), and for `--classic`.
 
 The same vault is also usable from any browser on the machine (or, explicitly
 opted in, the LAN). The web process owns the session; the keys never leave it.

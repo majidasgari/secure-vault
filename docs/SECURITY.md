@@ -54,15 +54,25 @@ vault home for known plaintext markers after writes.
 
 | level | see name (any source) | MCP read content | UI read content | content search | MCP request-open | UI viewer |
 |---|---|---|---|---|---|---|
-| `normal` | yes | **yes** | yes (no confirmation) | yes | yes | source editor; rendered view is the web UI in a browser |
-| `secret` | yes (+ label) | **no** | yes, **only after an explicit approval** | no | **no** | plain-text modal (web) / editor without preview (desktop) |
-| `secretfile` | yes (+ label) | **no** | **only after an explicit approval** | no | **yes** (`request_open_secret`; the user sees it, the agent never does) | native viewer (desktop) / plain-text modal (web) |
+| `normal` | yes | **yes** | yes (no confirmation) | yes | yes | the app's page (rendered + editor) |
+| `secret` | yes (+ label) | **no** | **only after an explicit approval** | no | **no** | native viewer (desktop shell) / plain-text modal (standalone web) |
+| `secretfile` | yes (+ label) | **no** | **only after an explicit approval** | no | **yes** (`request_open_secret`; the user sees it, the agent never does) | native viewer (desktop shell) / plain-text modal (standalone web) |
+
+The desktop shell hosts the web page in-process, so its own rule is stricter than the table's
+minimum: `vault.read_file`/`vault.read_secret` answer `native_only` for **both** secret levels
+(`LocalAPI.native_secret_levels`), and the page asks the shell to show the native viewer. A page
+script therefore cannot obtain secret text at all, with or without an approval. The page also
+runs in an off-the-record profile (no HTTP cache, no persistent cookies) and every request
+outside `vault://`, `data:`, `blob:` and `about:` is blocked by a `QWebEngineUrlRequestInterceptor`.
+There is no HTTP listener and no token in this mode: the QWebChannel bridge is reachable only
+from the document the app loaded.
 
 An approval is the desktop app's own dialog (`SecretRequestDialog`) — or, when no desktop app is
 attached at all, the browser's equivalent modal. It releases that one path for a short window
 (`VaultSession.SECRET_GRANT_TTL_MS`) and is dropped on lock; until then `vault.read_secret` answers
-`requires_approval`. A request made from the web UI is answered **into the web UI** (the native
-viewer is not opened); a request made by an agent keeps the desktop viewer as the only surface.
+`requires_approval`. A request made from the web page in a browser is answered **into that page**
+(the native viewer is not opened); a request made by an agent keeps the desktop viewer as the only
+surface.
 
 Additional rules enforced by the same module:
 

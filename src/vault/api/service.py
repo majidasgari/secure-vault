@@ -542,6 +542,7 @@ class Service:
         dst = normalize_vault_path(dst_raw) if isinstance(dst_raw, str) else None
         recursive = bool(params.get("recursive", False))
         references = 0
+        purged = 0
         if op == "move":
             if dst is None:
                 raise BadRequest("missing_param", details={"param": "dst"})
@@ -554,8 +555,19 @@ class Service:
             self.session.copy(src, dst, source=role)
             affected = 1
         elif op == "delete":
+            exclusive: list[str] = []
+            if bool(params.get("purge_orphans", False)) and not recursive:
+                #: "Delete this note and the pictures only it used" — collected before the rows
+                #: (and the note's text) are gone.
+                exclusive = self.session.attachments_only_used_by(src)
             result = self.session.delete(src, source=role, recursive=recursive)
             affected = int(result["deleted"])
+            for attachment in exclusive:
+                try:
+                    self.session.delete(attachment, source=role)
+                    purged += 1
+                except VaultError:
+                    continue
         elif op == "mkdir":
             self.session.mkdir(src, source=role)
             affected = 1
@@ -568,6 +580,8 @@ class Service:
             "affected": affected,
             #: How many notes were rewritten to point at the new name (a rename travels).
             "references_updated": references,
+            #: Attachments that went with a note because no other note used them.
+            "purged": purged,
         }
 
     def _h_set_sensitivity(self, params: dict, role: str, session_id: str) -> dict:
@@ -622,6 +636,33 @@ class Service:
         logical = normalize_vault_path(self._text(self._require(params, "path"), param="path"))
         return self.session.learning_stop(logical, source=role)
 
+    def _h_learning_excerpts(self, params: dict, role: str, session_id: str) -> dict:
+        """The text cards (a passage of a note): due first, then the ones ahead."""
+        return self.session.learning_excerpts()
+
+    def _h_learning_excerpt_add(self, params: dict, role: str, session_id: str) -> dict:
+        logical = normalize_vault_path(self._text(self._require(params, "path"), param="path"))
+        text = self._text(self._require(params, "text"), param="text")
+        heading = params.get("heading")
+        return self.session.learning_excerpt_add(
+            logical,
+            text,
+            None if heading is None else self._text(heading, param="heading"),
+            source=role,
+        )
+
+    def _h_learning_excerpt_seen(self, params: dict, role: str, session_id: str) -> dict:
+        card_id = int(self._require(params, "id"))
+        return self.session.learning_excerpt_seen(card_id, source=role)
+
+    def _h_learning_excerpt_reset(self, params: dict, role: str, session_id: str) -> dict:
+        card_id = int(self._require(params, "id"))
+        return self.session.learning_excerpt_reset(card_id, source=role)
+
+    def _h_learning_excerpt_stop(self, params: dict, role: str, session_id: str) -> dict:
+        card_id = int(self._require(params, "id"))
+        return self.session.learning_excerpt_stop(card_id, source=role)
+
     def _h_folder_note(self, params: dict, role: str, session_id: str) -> dict:
         logical = normalize_vault_path(self._text(self._require(params, "path"), param="path"))
         note = self.session.folder_note(logical, source=role)
@@ -667,6 +708,42 @@ class Service:
             "path": _api_path(logical),
             "version": version,
             "content": content,
+        }
+
+    def _h_orphan_attachments(self, params: dict, role: str, session_id: str) -> dict:
+        """List the attachments no note references (UI only; the purge button's count)."""
+        orphans = self.session.orphan_attachments()
+        return {"count": len(orphans), "paths": [_api_path(path) for path in orphans]}
+
+    def _h_purge_orphans(self, params: dict, role: str, session_id: str) -> dict:
+        """Delete every attachment no note references (UI only)."""
+        result = self.session.purge_orphan_attachments(source=role)
+        return {
+            "deleted": int(result["deleted"]),
+            "paths": [_api_path(path) for path in result["paths"]],
+        }
+
+    def _h_references(self, params: dict, role: str, session_id: str) -> dict:
+        """List the notes that point at one file (UI only; the preview's "used in" list).
+
+        Only ``normal`` notes are scanned, and only the path plus a metadata row leaves this
+        method: the referencing note's body is never returned.
+        """
+        logical = normalize_vault_path(self._text(self._require(params, "path"), param="path"))
+        result = self.session.find_references(logical, source=role)
+        references = [
+            {
+                "path": _api_path(item["path"]),
+                "name": item.get("name") or str(item["path"]).rsplit("/", 1)[-1],
+                "mtime": int(item.get("mtime") or 0),
+                "sensitivity": item.get("sensitivity") or "normal",
+            }
+            for item in result.get("references", [])
+        ]
+        return {
+            "path": _api_path(logical),
+            "count": len(references),
+            "references": references,
         }
 
     def _h_diff(self, params: dict, role: str, session_id: str) -> dict:
@@ -1168,6 +1245,11 @@ class Service:
         "vault.learning_seen": (_h_learning_seen, _BOTH),
         "vault.learning_reset": (_h_learning_reset, _BOTH),
         "vault.learning_stop": (_h_learning_stop, _BOTH),
+        "vault.learning_excerpts": (_h_learning_excerpts, _BOTH),
+        "vault.learning_excerpt_add": (_h_learning_excerpt_add, _BOTH),
+        "vault.learning_excerpt_seen": (_h_learning_excerpt_seen, _BOTH),
+        "vault.learning_excerpt_reset": (_h_learning_excerpt_reset, _BOTH),
+        "vault.learning_excerpt_stop": (_h_learning_excerpt_stop, _BOTH),
         "vault.folder_note": (_h_folder_note, _BOTH),
         "vault.set_folder_note": (_h_set_folder_note, _BOTH),
         "vault.file_note": (_h_file_note, _BOTH),
@@ -1176,6 +1258,9 @@ class Service:
         "vault.versions": (_h_versions, _UI_ONLY),
         "vault.version_text": (_h_version_text, _UI_ONLY),
         "vault.diff": (_h_diff, _UI_ONLY),
+        "vault.references": (_h_references, _UI_ONLY),
+        "vault.orphan_attachments": (_h_orphan_attachments, _UI_ONLY),
+        "vault.purge_orphans": (_h_purge_orphans, _UI_ONLY),
         "vault.search_filenames": (_h_search_filenames, _BOTH),
         "vault.search_text": (_h_search_text, _BOTH),
         "vault.search_semantic": (_h_search_semantic, _BOTH),

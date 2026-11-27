@@ -136,6 +136,16 @@ def scenarios(session) -> list[dict]:
         ),
         scenario(
             session,
+            "a_note_keeps_the_file_row",
+            [{"logical_path": "a.md", "blob_id": "blob-1", "size": 4, "rev": 1}],
+            [
+                # A note op carries the sealed note text, never the file's blob: the row's blob id,
+                # size and sensitivity must survive it (only the revision moves).
+                op("note", "a.md", base=1, seq=10, scope="file", **session._seal_note("یادداشت")),
+            ],
+        ),
+        scenario(
+            session,
             "delete_is_a_noop_when_already_gone",
             [],
             [op("delete", "ghost.md", base=0, seq=9)],

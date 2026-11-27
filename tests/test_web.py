@@ -792,6 +792,436 @@ class ParityTest(_WebTestCase):
         self.assertEqual(json.loads(body)["error"]["code"], "INVALID_PATH")
 
 
+class PreviewSpaTest(unittest.TestCase):
+    """The preview sidebar (live with the arrow keys) and the Jalali calendar."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.js = (WEBUI_DIR / "app.js").read_text(encoding="utf-8")
+        cls.html = (WEBUI_DIR / "index.html").read_text(encoding="utf-8")
+        cls.css = (WEBUI_DIR / "styles.css").read_text(encoding="utf-8")
+
+    def test_the_panel_and_its_controls_exist(self) -> None:
+        for marker in ('id="panel-right"', 'id="preview-body"', 'id="preview-refs"',
+                       'id="btn-preview"', 'id="preview-resizer"', 'id="multi-bar"'):
+            self.assertIn(marker, self.html)
+        #: Language and calendar moved into the app's settings dialog: no header selects.
+        self.assertNotIn('id="calendar-select"', self.html)
+        self.assertNotIn('id="lang-select"', self.html)
+        self.assertIn("setCalendar: setCalendar", self.js)
+
+    def test_the_selection_drives_the_preview(self) -> None:
+        body = _spa_function(self.js, "selectIndex")
+        self.assertIn("previewEntry(", body)
+        self.assertIn("previewRows()", body)
+
+    def test_the_preview_is_collapsible_and_remembers_it(self) -> None:
+        self.assertIn("preview-collapsed", self.css)
+        self.assertIn("PREVIEW_KEY", self.js)
+        body = _spa_function(self.js, "setPreviewOpen")
+        self.assertIn("syncPreviewLayout()", body)
+
+    def test_secret_levels_are_not_previewed(self) -> None:
+        body = _spa_function(self.js, "showPreview")
+        self.assertIn('ref.sensitivity !== "normal"', body)
+        self.assertIn("preview.locked", body)
+        #: No read of a secret level is even attempted: the body check returns before read_file.
+        self.assertLess(body.index('ref.sensitivity !== "normal"'), body.index('call("vault.read_file"'))
+
+    def test_the_calendar_switch_formats_dates(self) -> None:
+        body = _spa_function(self.js, "formatDate")
+        self.assertIn("state.calendar", body)
+        self.assertIn("gregorianToJalali", body)
+        jalali = _spa_function(self.js, "gregorianToJalali")
+        self.assertIn("12053", jalali)     # the 33-year cycle of the standard algorithm
+
+    def test_selected_rows_are_visible(self) -> None:
+        #: The keyboard moved the selection, so the row has to show it (and the list is focusable).
+        self.assertIn(".notes-list li.selected", self.css)
+        self.assertIn('id="notes-list" class="notes-list" role="listbox" tabindex="0"', self.html)
+
+    def test_a_click_only_selects(self) -> None:
+        body = _spa_function(self.js, "rowClicked")
+        self.assertIn("selectIndex(", body)
+        self.assertNotIn("navigateNote(", body)
+        #: A double click is the way to open, and the keyboard can walk the whole list.
+        self.assertIn('addEventListener("dblclick"', self.js)
+        self.assertIn('ev.key === "Home"', self.js)
+        self.assertIn('ev.key === "End"', self.js)
+
+    def test_multi_selection_and_the_batch_delete(self) -> None:
+        for marker in ('id="multi-bar"', 'id="btn-multi-delete"', 'id="btn-multi-clear"'):
+            self.assertIn(marker, self.html)
+        body = _spa_function(self.js, "deleteSelected")
+        self.assertIn('"vault.file_ops"', body)
+        self.assertIn("purge_orphans: true", body)
+        #: Ctrl/Cmd+click toggles a row; a plain click clears the batch first.
+        clicked = _spa_function(self.js, "rowClicked")
+        self.assertIn("ev.ctrlKey", clicked)
+        self.assertIn("ev.shiftKey", clicked)
+        self.assertIn("toggleMulti(", clicked)
+
+    def test_normal_rows_have_no_lock_and_a_title_column(self) -> None:
+        #: The open-padlock glyph was on every row; only gated files carry a (closed) lock now.
+        icon = _spa_function(self.js, "levelIcon")
+        self.assertIn('"🔒"', icon)
+        self.assertNotIn("🔓", icon)
+        #: The title is the row: no dedicated 42ch track for the file note (it squeezed it to 0).
+        self.assertNotIn("minmax(0, 42ch)", self.css)
+        self.assertIn("displayName(", self.js)
+        #: A note's `.md` suffix is hidden in the row and the preview meta.
+        name = _spa_function(self.js, "displayName")
+        self.assertIn("(md|markdown)", name)
+
+    def test_recents_and_spotlight(self) -> None:
+        #: A "recently opened" page (also in the header) and Ctrl+K quick search.
+        for marker in ('id="view-recents"', 'id="recents-list"', 'id="btn-recents"',
+                       'id="spotlight"', 'id="spotlight-input"'):
+            self.assertIn(marker, self.html)
+        self.assertIn("rememberRecent(", self.js)
+        self.assertIn('"get_recents"', self.js)
+        self.assertIn('call("vault.search_filenames"', _spa_function(self.js, "spotlightSearch"))
+        self.assertIn('call("vault.search_text"', _spa_function(self.js, "spotlightSearch"))
+        self.assertIn("ctrlKey || ev.metaKey) && ev.key.toLowerCase() === \"k\"", self.js)
+        shell = (REPO_ROOT / "src" / "vault" / "shell" / "window.py").read_text(encoding="utf-8")
+        self.assertIn('name == "get_recents"', shell)
+
+    def test_the_note_view_has_a_contents_tree(self) -> None:
+        #: The sidebar lists the document's headings (nested, expanded) instead of repeating it.
+        for marker in ('id="toc-pane"', 'id="toc-list"', 'id="side-title"'):
+            self.assertIn(marker, self.html)
+        body = _spa_function(self.js, "renderToc")
+        self.assertIn('querySelectorAll("h1,h2,h3,h4,h5,h6")', body)
+        self.assertIn("children.hidden = !open", body)
+        self.assertIn('t("toc.empty")', body)
+
+    def test_opening_a_note_starts_at_the_top(self) -> None:
+        show = _spa_function(self.js, "showView")
+        self.assertIn("scrollTop = 0", show)
+
+    def test_the_breadcrumb_pins_to_the_top(self) -> None:
+        #: Each view scrolls, not the centre pane, so the sticky bar can pin to the view's top.
+        self.assertIn("#panel-center { overflow: hidden; }", self.css)
+        self.assertIn("#view-folder > .breadcrumbs", self.css)
+        self.assertIn("position: sticky", self.css)
+        crumbs = self.css.split(".breadcrumbs {")[1].split("}")[0]
+        self.assertIn("flex: 0 0 auto", crumbs)
+
+    def test_the_toc_tree_follows_the_document_direction(self) -> None:
+        #: The tree indents from the document's side: a Persian note in an English interface must
+        #: still nest from the right, and a Latin note from the left — the interface's own `dir`
+        #: cannot answer that, so the list carries the note's.
+        body = _spa_function(self.js, "renderToc")
+        self.assertIn("list.dir = blockDir(", body)
+        self.assertIn("state.file", body.split("list.dir = blockDir(")[1][:120])
+
+    def test_a_note_opens_at_its_first_line(self) -> None:
+        #: The views scroll themselves, so the note pane would otherwise keep the previous note's
+        #: position (the "it opens in the middle" bug).
+        body = _spa_function(self.js, "showNoteResult")
+        self.assertIn('$("#view-note")', body)
+        self.assertIn("scrollTop = 0", body)
+
+    def test_the_editor_lives_inside_the_note_view(self) -> None:
+        #: Editing is a state of the note view, not a separate page: the sidebar stays put.
+        note_start = self.html.index('id="view-note"')
+        edit_at = self.html.index('id="view-edit"')
+        note_end = self.html.index('id="view-tag"')
+        self.assertLess(note_start, edit_at)
+        self.assertLess(edit_at, note_end)
+        body = _spa_function(self.js, "enterEditMode")
+        self.assertIn("setNoteEditingVisual(true)", body)
+        self.assertNotIn('showView("edit")', body)
+        toggle = _spa_function(self.js, "setNoteEditingVisual")
+        self.assertIn('$("#view-edit")', toggle)
+        self.assertIn("editing", toggle)
+
+    def test_the_editor_level_picker_has_two_levels(self) -> None:
+        start = self.html.index('id="level-select"')
+        block = self.html[start:self.html.index("</select>", start)]
+        self.assertIn('value="normal"', block)
+        self.assertIn('value="secret"', block)
+        self.assertNotIn('value="secretfile"', block)
+
+    def test_the_tree_counts_sit_in_their_own_column(self) -> None:
+        #: The count is a fixed track at the end of the row and the name takes the slack, so the
+        #: numbers line up under each other whatever the name length.
+        self.assertIn(".tree-row .tree-name { flex: 1 1 auto;", self.css)
+        block = self.css.split(".tree-row .tree-count {")[1].split("}")[0]
+        self.assertIn("min-width: 3.4ch", block)
+        self.assertIn("text-align: center", block)
+        self.assertIn("margin-inline-start: 0", block)
+
+    def test_list_titles_align_by_their_own_text(self) -> None:
+        #: An English title starts at the left of its column inside the RTL list, a Persian one at
+        #: the right: the cell carries its own direction, since the row's `start` is already right.
+        body = _spa_function(self.js, "alignTitle")
+        self.assertIn("blockDir(", body)
+        self.assertIn("row-title", body)
+        self.assertIn('.row-title[dir="ltr"]', self.css)
+        self.assertIn("text-align: left", self.css.split('.row-title[dir="ltr"]')[1].split("}")[0])
+        self.assertIn('.row-title[dir="rtl"]', self.css)
+        for func in ("renderFolderView", "renderRecents"):
+            self.assertIn("alignTitle(", _spa_function(self.js, func))
+
+    def test_the_header_has_a_back_button(self) -> None:
+        self.assertIn('id="btn-back"', self.html)
+        self.assertIn('data-i18n-title="web.back"', self.html)
+        self.assertIn("window.history.back()", self.js)
+
+    def test_a_learning_card_opens_its_note_in_a_dialog(self) -> None:
+        body = _spa_function(self.js, "openLearnReader")
+        self.assertIn('call("vault.read_file"', body)
+        self.assertIn("renderMarkdown(", body)
+        self.assertIn("learn-reader", self.css)
+        self.assertIn("openLearnReader(card)", _spa_function(self.js, "renderLearnRows"))
+        self.assertIn("openLearnReader(card)", _spa_function(self.js, "renderExcerptCards"))
+
+    def test_a_passage_can_become_a_learning_card(self) -> None:
+        #: A selection in a note is offered as a card of its own — not the whole note.
+        self.assertIn('id="learn-excerpts"', self.html)
+        bubble = _spa_function(self.js, "showExcerptBubble")
+        self.assertIn("noteSelection()", bubble)
+        self.assertIn("learning_excerpt_add", self.js)
+        self.assertIn("selection-action", self.css)
+        self.assertIn("excerpt-card", self.css)
+        self.assertIn("learning_excerpts", self.js)
+
+    def test_an_image_can_be_saved_and_copied(self) -> None:
+        body = _spa_function(self.js, "openImageModal")
+        self.assertIn('t("image.save")', body)
+        self.assertIn('t("image.copy")', body)
+        self.assertIn("image-modal", self.css)
+        shell = (Path(__file__).resolve().parents[1] / "src/vault/shell/window.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('"copy_image"', shell)
+        self.assertIn("clipboard().setImage", shell)
+
+    def test_the_interface_font_is_a_setting(self) -> None:
+        #: Any device font, applied through a CSS variable (the bundled Vazirmatn stays the
+        #: fallback); an empty choice goes back to the built-in stack.
+        self.assertIn("var(--font-ui", self.css)
+        body = _spa_function(self.js, "setFont")
+        self.assertIn("--font-ui", body)
+        self.assertIn('localStorage.setItem(FONT_KEY', body)
+        dialog = (Path(__file__).resolve().parents[1] / "src/vault/ui/settings_dialog.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("QFontDatabase.families()", dialog)
+        self.assertIn("self.font_combo", dialog)
+        self.assertIn("def set_font", (
+            Path(__file__).resolve().parents[1] / "src/vault/shell/window.py"
+        ).read_text(encoding="utf-8"))
+
+    def test_the_editor_saves_in_place_or_goes_back(self) -> None:
+        #: Two exits: «ذخیره» stays in the editor, «ذخیره و بازگشت» writes and lands on the note.
+        self.assertIn('id="btn-save-back"', self.html)
+        self.assertIn('data-i18n="web.save_back"', self.html)
+        self.assertIn("saveFile(true)", self.js)
+        self.assertIn("saveFile(false)", self.js)
+        body = _spa_function(self.js, "saveFile")
+        self.assertIn('showView("note")', body)
+        self.assertIn("state.editing = false", body)
+        root = Path(__file__).resolve().parents[1]
+        for lang in ("fa", "en"):
+            catalogue = json.loads((root / "i18n" / f"{lang}.json").read_text(encoding="utf-8"))
+            self.assertIn("web.save_back", catalogue)
+
+    def test_the_preview_has_its_own_pin(self) -> None:
+        #: The panel pins like the sidebar: docked (a grid column) or floating over the page.
+        self.assertIn('id="btn-pin-preview"', self.html)
+        body = _spa_function(self.js, "setPreviewPinned")
+        self.assertIn("previewPinned", body)
+        self.assertIn("vault_preview_pinned", body)
+        self.assertIn("preview-unpinned", self.css)
+        self.assertIn("setPreviewPinned(!state.previewPinned)", self.js)
+        self.assertIn("previewPinned", _spa_function(self.js, "applyPreviewMode"))
+
+    def test_the_preview_pin_strings_exist_in_both_languages(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        for lang in ("fa", "en"):
+            catalogue = json.loads((root / "i18n" / f"{lang}.json").read_text(encoding="utf-8"))
+            self.assertIn("preview.pin", catalogue)
+            self.assertIn("preview.unpin", catalogue)
+
+    def test_the_preview_pin_is_persisted_for_the_shell(self) -> None:
+        body = _spa_function(self.js, "tellShellPreview")
+        self.assertIn("pinned:", body)
+        shell = (Path(__file__).resolve().parents[1] / "src/vault/shell/window.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('preview["pinned"]', shell)
+
+    def test_the_note_page_shows_its_emoji(self) -> None:
+        body = _spa_function(self.js, "showNoteResult")
+        self.assertIn("emoji: result.emoji", body)
+
+    def test_list_rows_are_not_text_selectable(self) -> None:
+        self.assertIn("user-select: none", self.css)
+
+    def test_the_breadcrumb_is_one_scrolling_line(self) -> None:
+        crumbs = self.css.split(".breadcrumbs {")[1].split("}")[0]
+        self.assertIn("flex-wrap: nowrap", crumbs)
+        self.assertIn("overflow-x: auto", crumbs)
+        self.assertIn(".breadcrumbs::-webkit-scrollbar { display: none; }", self.css)
+        body = _spa_function(self.js, "scrollBreadcrumbsToEnd")
+        self.assertIn("nav.scrollLeft = rtl ? -nav.scrollWidth : nav.scrollWidth", body)
+        self.assertIn('addEventListener("wheel"', self.js)
+
+    def test_the_sidebar_toggle_applies_in_every_view(self) -> None:
+        #: The note view used to force the sidebar open; the header's toggle governs it now.
+        body = _spa_function(self.js, "syncPreviewLayout")
+        self.assertIn('toggle("preview-collapsed", !state.previewOpen)', body)
+        self.assertNotIn("state.previewOpen || state.view", body)
+
+    def test_the_note_view_shows_only_the_file_note(self) -> None:
+        #: The note itself is in the centre; the sidebar carries its file note, no preview.
+        self.assertIn("#panel-right.note-only", self.css)
+        body = _spa_function(self.js, "syncPreviewLayout")
+        self.assertIn('classList.toggle("note-only"', body)
+
+    def test_notes_and_notebooks_share_one_column(self) -> None:
+        #: Notebook names and note titles start at the same edge, and neither is bold.
+        self.assertIn(".notebook .notebook-name { grid-column: 3", self.css)
+        self.assertIn("grid-template-columns: 34px 1.1em minmax(0, 1fr) 5ch auto", self.css)
+        self.assertNotIn("font-weight: 600", self.css.split(".file-row .col-name")[-1][:80])
+
+    def test_a_note_can_have_an_icon(self) -> None:
+        self.assertIn('id="btn-note-emoji"', self.html)
+        self.assertIn('editEmoji(', self.js)
+        #: And the row renders it in the same slot as the folder's emoji.
+        self.assertIn("emojiSpan(entry)", _spa_function(self.js, "renderFolderView"))
+
+    def test_a_click_selects_and_a_double_click_opens(self) -> None:
+        body = _spa_function(self.js, "rowClicked")
+        self.assertNotIn("navigateNote(", body)
+        self.assertIn("selectIndex(", body)
+        drag = _spa_function(self.js, "bindDragSelect")
+        self.assertIn('addEventListener("pointerdown"', drag)
+        self.assertIn('addEventListener("pointermove"', drag)
+        self.assertIn("multi-selected", drag)
+        self.assertIn("bindDragSelect()", self.js)
+
+    def test_the_note_menu_has_icons(self) -> None:
+        for icon in ("🎓", "✏️", "🕘", "📄", "⬇️", "🖨️", "🎨", "✒️", "🗑"):
+            self.assertIn(icon, self.html)
+        self.assertIn(".menu-icon", self.css)
+        #: The edit entry was white-on-white: it is a plain row now.
+        self.assertIn(".note-menu button.primary { background: transparent", self.css)
+
+    def test_the_note_menu_items_are_flat(self) -> None:
+        self.assertIn(".note-menu button, .note-menu select", self.css)
+        self.assertIn("background: transparent; border-color: transparent;", self.css)
+        self.assertIn('id="btn-note-menu"', self.html)
+        self.assertIn("note-menu-btn svg", self.css)
+
+    def test_the_note_pane_uses_the_visual_editor(self) -> None:
+        #: The folder/file note is markdown: same editor as the notes, with a textarea fallback.
+        self.assertIn('id="note-visual"', self.html)
+        body = _spa_function(self.js, "openNoteVisual")
+        self.assertIn("createVisualEditor", body)
+        self.assertIn("saveNoteText", body)
+        save = _spa_function(self.js, "saveNoteText")
+        self.assertIn('"vault.set_folder_note"', save)
+        self.assertIn('"vault.set_file_note"', save)
+
+    def test_the_header_has_no_sync_button(self) -> None:
+        #: Sync lives in the sidebar footer and in the menu, not in the header.
+        head = self.html.split('class="header-actions"')[1].split("</header>")[0]
+        self.assertNotIn('id="btn-sync"', head)
+        self.assertIn('id="btn-sync-side"', self.html)
+
+    def test_the_header_has_one_menu_not_a_menu_bar(self) -> None:
+        #: The native menu bar moved into the page: one button, every action in its dropdown.
+        self.assertIn('id="btn-app-menu"', self.html)
+        self.assertIn('id="app-menu"', self.html)
+        for action in ("new_note", "settings", "verify", "sync", "lock", "quit"):
+            self.assertIn('data-menu-action="%s"' % action, self.html)
+        shell = (REPO_ROOT / "src" / "vault" / "shell" / "window.py").read_text(encoding="utf-8")
+        self.assertIn("self.menuBar().setVisible(False)", shell)
+
+    def test_the_new_menu_opens_above_the_tree(self) -> None:
+        self.assertIn('id="btn-new-menu"', self.html)
+        self.assertIn('id="new-menu"', self.html)
+        for item in ("btn-new-folder", "btn-new-note-side", "btn-new-credential", "btn-new-card"):
+            self.assertIn('id="%s"' % item, self.html)
+        self.assertIn("bottom: calc(100% + 6px)", self.css)
+
+    def test_search_is_a_sidebar_tab(self) -> None:
+        self.assertIn('id="tab-search"', self.html)
+        self.assertIn('id="pane-search"', self.html)
+        #: The form lives in that pane now, not in the header.
+        head = self.html.split('id="pane-search"')[0]
+        self.assertNotIn('id="global-search-form"', head)
+
+    def test_the_name_filter_is_gone(self) -> None:
+        #: The header search is the one search; the sidebar's name filter was removed.
+        self.assertNotIn('id="filter-input"', self.html)
+        self.assertNotIn('"#filter-input"', self.js)
+
+    def test_the_sidebar_shows_folders_or_tags(self) -> None:
+        for marker in ('id="tab-folders"', 'id="tab-tags"', 'id="pane-tags"',
+                       'id="tag-list"', 'id="tag-search"'):
+            self.assertIn(marker, self.html)
+        self.assertNotIn('id="tag-chips"', self.html)
+        body = _spa_function(self.js, "setSidebarTab")
+        self.assertIn("pane-tags", body)
+        self.assertIn("localStorage", body)
+        #: Every tag is a row with its count in its own column (no dialog any more).
+        self.assertIn(".tag-row", self.css)
+        self.assertIn("grid-template-columns: minmax(0, 1fr) 5ch", self.css)
+
+    def test_the_note_pane_sits_under_the_preview(self) -> None:
+        for marker in ('id="panel-note"', 'id="note-splitter"', 'id="note-pane-label"',
+                       'id="folder-note-input"', 'id="file-note-input"'):
+            self.assertIn(marker, self.html)
+        #: Both editors moved out of the centre panes into the sidebar.
+        self.assertNotIn('id="folder-note-input"', self.html.split('id="panel-right"')[0])
+        body = _spa_function(self.js, "syncNotePane")
+        self.assertIn('state.view === "folder"', body)
+        self.assertIn('browser.folder_note', body)
+        self.assertIn('browser.file_note', body)
+
+    def test_the_width_drag_is_not_mirrored(self) -> None:
+        #: The handle sits on the centre side: LTR grows dragging left, RTL grows dragging right.
+        drag = _spa_function(self.js, "bindResizer")
+        self.assertIn('rtl ? (ev.clientX - drag.x) : (drag.x - ev.clientX)', drag)
+        self.assertIn('rtl ? ev.key === "ArrowRight" : ev.key === "ArrowLeft"', drag)
+
+    def test_the_list_never_draws_a_focus_ring(self) -> None:
+        #: Moving with the keyboard focuses the <ul>; Chromium's platform ring showed up orange.
+        self.assertIn(".notes-list:focus", self.css)
+        self.assertIn("outline: none !important", self.css)
+
+    def test_the_hover_preview_is_gone(self) -> None:
+        #: The floating picture that followed the pointer was replaced by row thumbnails.
+        self.assertNotIn("image-preview", self.js)
+        self.assertNotIn("image-preview", self.css)
+        self.assertNotIn("attachImagePreview", self.js)
+
+    def test_image_rows_have_a_thumbnail(self) -> None:
+        self.assertIn("thumbCell(", self.js)
+        self.assertIn("IntersectionObserver", self.js)
+        self.assertIn(".row-thumb", self.css)
+
+    def test_the_preview_heading_is_the_document_title(self) -> None:
+        body = _spa_function(self.js, "documentTitle")
+        self.assertIn("#\\s+", body)
+        show = _spa_function(self.js, "showPreview")
+        self.assertIn("documentTitle(", show)
+        self.assertIn("prettyMeta(", show)
+
+    def test_references_are_listed_with_a_jump_button(self) -> None:
+        fetch = _spa_function(self.js, "renderPreviewReferences")
+        self.assertIn('call("vault.references"', fetch)
+        self.assertIn("state.refCache", fetch)
+        paint = _spa_function(self.js, "paintReferences")
+        self.assertIn("navigateNote(", paint)
+        self.assertIn("preview-ref", paint)
+        self.assertIn("preview.references", self.js)
+
+
 class ParitySpaTest(unittest.TestCase):
     """Static assertions over the SPA for the parity features (SPEC/07b §7)."""
 
@@ -811,7 +1241,11 @@ class ParitySpaTest(unittest.TestCase):
             self.assertIn(endpoint, js)
         self.assertNotIn("http://", js)
         self.assertNotIn("https://", js)
-        self.assertNotIn("localStorage", js)
+        # The theme is a client preference and is stored (index.html says so); the access token,
+        # the language and any vault content must never go to localStorage.
+        self.assertNotIn("localStorage.setItem(TOKEN_KEY", js)
+        self.assertNotIn("localStorage.setItem(LANG_KEY", js)
+        self.assertNotIn("localStorage.getItem(TOKEN_KEY", js)
 
 
 class FolderDeleteSpaTest(unittest.TestCase):
@@ -898,11 +1332,14 @@ class SecretFlowSpaTest(unittest.TestCase):
 
     def test_both_secret_levels_take_the_same_route(self) -> None:
         """`secret` and `secretfile` share one path in the file list."""
-        body = _spa_function(self.js, "openFile")
+        body = _spa_function(self.js, "openFileInPage")
         self.assertIn(
             'entry.sensitivity === "secretfile" || entry.sensitivity === "secret"', body
         )
         self.assertIn("return requestSecretDisplay(entry.path)", body)
+        # Inside the desktop shell the native viewer owns both levels: the page must never ask
+        # for their text (the API refuses it anyway, with `native_only`).
+        self.assertIn("window.__VAULT_SHELL__", body)
 
     def test_the_approval_comes_before_the_read(self) -> None:
         """In the no-desktop fallback the resolution must precede the read (it is the release)."""
@@ -1648,46 +2085,3 @@ class LearningSpaTest(unittest.TestCase):
             self.assertEqual(missing, [], f"{path.name}: {missing}")
 
 
-class ImagePreviewSpaTest(unittest.TestCase):
-    """Pointing at an image row shows the picture (attachment names are hashes)."""
-
-    def setUp(self) -> None:
-        self.js = (WEBUI_DIR / "app.js").read_text(encoding="utf-8")
-        self.css = (WEBUI_DIR / "styles.css").read_text(encoding="utf-8")
-
-    def _function(self, name: str) -> str:
-        start = self.js.index(f"function {name}(")
-        index = self.js.index("{", start)
-        depth = 0
-        for offset in range(index, len(self.js)):
-            if self.js[offset] == "{":
-                depth += 1
-            elif self.js[offset] == "}":
-                depth -= 1
-                if depth == 0:
-                    return self.js[start : offset + 1]
-        raise AssertionError(f"unbalanced braces in {name}")
-
-    def test_every_listing_attaches_the_preview(self) -> None:
-        """The folder view, the tag page and the search results all carry the thumbnail."""
-        self.assertIn("attachImagePreview(li, entry)", self._function("renderFolderView"))
-        self.assertIn("attachImagePreview(li, entryRef(entry))", self.js)
-
-    def test_only_pictures_get_one_and_only_after_a_dwell(self) -> None:
-        """A note row previews nothing, and sweeping the pointer does not read every picture."""
-        attach = self._function("attachImagePreview")
-        self.assertIn("entry.is_dir", attach)
-        self.assertIn("isImagePath(entry.path)", attach)
-        self.assertIn("setTimeout", self._function("scheduleImagePreview"))
-
-    def test_the_blob_is_cached_and_bounded(self) -> None:
-        """One read per path, a small cache, object URLs revoked when they age out."""
-        self.assertIn("/api/blob?path=", self._function("showImagePreview"))
-        self.assertIn("URL.revokeObjectURL", self._function("rememberPreview"))
-        self.assertIn("PREVIEW_LIMIT", self.js)
-
-    def test_the_preview_never_outlives_its_view(self) -> None:
-        """Changing view or locking the vault must not leave a picture on screen."""
-        self.assertIn("hideImagePreview();", self._function("showView"))
-        self.assertIn("hideImagePreview();", self._function("handleLockEvent"))
-        self.assertIn("#image-preview", self.css)

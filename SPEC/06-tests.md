@@ -59,7 +59,11 @@ the full matrix from SPEC/01 §9 driven as a table: for each `(level, source)` p
 raise/lower rules (`ui` may lower, `mcp` may not, same-level is a no-op for both).
 
 ### `test_session.py`
-`create` → `unlock` → `lock` → `unlock` cycle · wrong password → `Unauthorized("bad_password")` ·
+`orphan_attachments` / `purge_orphan_attachments` (only unreferenced attachments; a picture a
+`secret` note uses is never one of them; the purge deletes exactly those) ·
+`attachments_only_used_by` (a note's exclusive pictures) · `find_references` (the preview's “used in” list): the vault path, the relative path and the bare
+file name all match; the file itself, a look-alike name (`data.png` vs `a.png`), an unreferenced
+file and a gated note are never listed · `create` → `unlock` → `lock` → `unlock` cycle · wrong password → `Unauthorized("bad_password")` ·
 methods called while locked raise `VaultLocked` · `list_folder` works while locked (metadata) but
 `read_text` does not · write/read/move/copy/delete/mkdir/tags/folder notes · a new file from
 source `mcp` with `sensitivity="secret"` → `PermissionDenied`; creating a `normal` file from
@@ -154,6 +158,21 @@ onto the window → the native viewer path for a `secretfile`
 and back to `fa` sets `Qt.RightToLeft` · the settings dialog opens/closes without touching a real
 vault path · locking returns the app to the unlock screen · no exception reaches the Qt message
 handler (install a handler that records and assert it stayed empty).
+
+### `test_web.py` (SPA sources)
+`PreviewSpaTest`: the preview panel/controls and the resize handle exist, the heading comes
+from `documentTitle()`, multi-select + the batch delete send `purge_orphans`, the preview panel/controls exist, `selectIndex` drives the preview, collapsing
+is remembered, a secret level is checked before any `read_file`, `formatDate` uses
+`gregorianToJalali` and `vault.references` fills a list of jump buttons ·
+### `test_shell.py`The desktop shell's contract without a web view: `LocalAPI` returns the same `/api/call`
+envelope as the standalone server, an allow row stays `role="ui"` while a refuse row carries
+`source="shell"`/`session-…`, `vault.read_file` and `vault.read_secret` answer `native_only` for
+`secretfile` (even with a live approval), unknown endpoints are 404, an event reaches the bus
+listener, the shell token is accepted and a wrong one is not · the SPA half: `app.js` switches
+its transport on `window.__VAULT_SHELL__`, the bootstrap uses `/vendor/qwebchannel.js` and the
+event sink, `openFile` asks the native side before any read, the new catalogue key exists in both
+languages, the settings button is present · `gui.py` defaults to `ui_mode="shell"` with
+`--classic`, registers the scheme and does not start the web server in shell mode.
 
 ### `test_paths_and_config.py`
 `normalize_logical_path` rejections/acceptations (absolute, `..`, control chars, NUL, long paths,

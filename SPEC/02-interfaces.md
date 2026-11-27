@@ -43,7 +43,7 @@ Method list (all take a dict, all return a dict; errors raise `VaultError`):
 | `vault.write_file` | ui, mcp | `{"path","content","encoding"?, "sensitivity"?}` → `{"path","size","sensitivity","created": bool}` |
 | `vault.write_lines` | ui, mcp | `{"path","text","mode":"append"|"prepend"|"insert","at_line"?}` → `{"path","size","lines"}` |
 | `vault.mkdir` | ui, mcp | `{"path"}` |
-| `vault.file_ops` | ui, mcp | `{"op":"move"|"copy"|"delete"|"mkdir","src","dst"?,"recursive"?}` |
+| `vault.file_ops` | ui, mcp | `{"op":"move"|"copy"|"delete"|"mkdir","src","dst"?,"recursive"?,"purge_orphans"?}` — `purge_orphans` on a file delete also deletes the attachments only that note referenced (`purged` in the reply) |
 | `vault.set_sensitivity` | ui, mcp | `{"path","level"}`; mcp may only raise |
 | `vault.set_tags` | ui, mcp | `{"path","tags":[...]}` |
 | `vault.folder_note` | ui, mcp | `{"path"}` → `{"path","note"}` |
@@ -61,6 +61,9 @@ Method list (all take a dict, all return a dict; errors raise `VaultError`):
 | `vault.semantic_index` | ui only | `{"force"?: bool}` → run `index_all` synchronously (small vaults) |
 | `vault.stats` | ui, mcp | `{"files","folders","by_level","store"}` |
 | `vault.verify_blobs` | ui | integrity check → `{"checked","bad":[...]}` |
+| `vault.orphan_attachments` | ui only | `{}` → `{"count","paths"}` — files under `attachments/` that no document references (gated documents are searched internally, never returned) |
+| `vault.purge_orphans` | ui only | `{}` → `{"deleted","paths"}` — delete those files |
+| `vault.references` | ui only | `{"path"}` → `{"path","count","references":[{"path","name","mtime","sensitivity"}]}` — the `normal` notes whose text points at that file (the preview's “used in” list); a gated note is never listed |
 
 Logging behaviour of `dispatch`: one `access_log` row per call with `source` derived from role
 (`ui`/`mcp`), `tool` = method name, `target_path` from params, `outcome` = `allow|deny|error`,

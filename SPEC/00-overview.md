@@ -71,10 +71,13 @@ what `requirements.txt` lists; the app must never import anything else at runtim
     implement that service layer in-process for the UI (decision 5) *and* expose the same
     surface over the Unix socket for agents; this is strictly safer than a UI-over-socket API
     and is documented in `docs/SECURITY.md` and `docs/ARCHITECTURE.md`.
-12. **Deviation, recorded**: the design's Qt UI uses QtWebEngine for markdown. The desktop
-    editor does not render markdown at all (reading the rendered note happens in the web UI, in
-    the system browser); QtWebEngine stays for the native image viewer only, and secret content
-    uses the native plain-text viewer, exactly as designed.
+12. **Deviation, recorded**: the design's Qt UI was to be a widget window with QtWebEngine only
+    for markdown. The app now hosts the *whole* web UI in Qt (`vault/shell/`, `vault://app` +
+    a QWebChannel bridge) so there is one interface to maintain, and no browser tab: the web
+    server is not started by the desktop app (`--classic` still builds the old widget window,
+    which is what `--self-test` exercises). Secret content is refused to the page and shown by
+    the native viewer, so the "no secret in a web engine" rule is enforced by the API rather
+    than by the absence of a web view.
 
 ## 4. Data-leak model (must be stated in docs/SECURITY.md and honoured by the code)
 

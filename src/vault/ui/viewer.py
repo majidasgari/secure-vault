@@ -20,18 +20,29 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont, QKeySequence, QShortcut
+from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QKeySequence,
+    QLinearGradient,
+    QPainter,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QDialogButtonBox,
+    QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -56,6 +67,158 @@ uses_web_engine = False
 
 web_views_created = 0
 """Number of web views ever created by this module (always 0)."""
+
+
+#: Iranian banks and their card colours (a curated approximation of each brand: the card is a
+#: *preview*, not a reproduction of the logo — no bank artwork ships with the app).
+BANK_STYLES: tuple[tuple[tuple[str, ...], str, str], ...] = (
+    (("ملی", "melli"), "#b3122f", "بانک ملی ایران"),
+    (("ملت", "mellat"), "#d21f2c", "بانک ملت"),
+    (("صادرات", "saderat"), "#0b4f8a", "بانک صادرات ایران"),
+    (("تجارت", "tejarat"), "#0a63a8", "بانک تجارت"),
+    (("پارسیان", "parsian"), "#0f4c81", "بانک پارسیان"),
+    (("پاسارگاد", "pasargad"), "#a8873b", "بانک پاسارگاد"),
+    (("سامان", "saman"), "#0099d8", "بانک سامان"),
+    (("کشاورزی", "keshavarzi"), "#2f7d3a", "بانک کشاورزی"),
+    (("رفاه", "refah"), "#1d6fb8", "بانک رفاه کارگران"),
+    (("سپه", "sepah"), "#153f77", "بانک سپه"),
+    (("مسکن", "maskan"), "#13795b", "بانک مسکن"),
+    (("آینده", "ayandeh"), "#5b3a8e", "بانک آینده"),
+    (("شهر", "shahr"), "#0b6e8f", "بانک شهر"),
+    (("اقتصاد نوین", "en Bank"), "#b08d2e", "بانک اقتصاد نوین"),
+    (("سینا", "sina"), "#0b5f9e", "بانک سینا"),
+    (("گردشگری", "gardeshgari"), "#00796b", "بانک گردشگری"),
+    (("دی", "dey"), "#a3272d", "بانک دی"),
+    (("بلوبانک", "blubank", "blue"), "#0057ff", "بلوبانک"),
+    (("خاورمیانه", "middle east"), "#0a3d62", "بانک خاورمیانه"),
+    (("مهر ایران", "mehr"), "#0a7a44", "بانک قرض‌الحسنه مهر ایران"),
+    (("ایران زمین", "zamin"), "#2e7d32", "بانک ایران زمین"),
+)
+
+#: Fallback card colour when the bank is unknown.
+BANK_FALLBACK = ("#2b3a55", "کارت بانکی")
+
+
+def bank_style(name: str) -> tuple[str, str]:
+    """Return ``(colour, display name)`` for a card's bank (a substring match, Persian or Latin)."""
+    text = str(name or "").strip()
+    lowered = text.lower()
+    for needles, colour, label in BANK_STYLES:
+        if any(needle.lower() in lowered for needle in needles):
+            return colour, label
+    return BANK_FALLBACK[0], (text or BANK_FALLBACK[1])
+
+
+def mask_card_number(number: str) -> str:
+    """Group a card number in fours, hiding the middle digits (first four and last four stay)."""
+    digits = "".join(ch for ch in str(number or "") if ch.isdigit())
+    if not digits:
+        return ""
+    groups = [digits[i:i + 4] for i in range(0, len(digits), 4)]
+    if len(groups) >= 3:
+        groups = [groups[0]] + ["••••" for _ in groups[1:-1]] + [groups[-1]]
+    return " ".join(groups)
+
+
+class BankCardWidget(QWidget):
+    """A small Shetab card preview in the bank's colour (no logo artwork, just the brand name)."""
+
+    WIDTH = 360
+    HEIGHT = 210
+
+    def __init__(self, card: dict[str, Any], parent: Any = None) -> None:
+        """Build the preview from the parsed card fields."""
+        super().__init__(parent)
+        self.card = dict(card or {})
+        self.color, self.bank_name = bank_style(str(self.card.get("bank") or ""))
+        self.number = mask_card_number(str(self.card.get("number") or ""))
+        self.holder = str(self.card.get("holder") or "")
+        self.expiry = str(self.card.get("expiry") or "")
+        self.setMinimumSize(self.WIDTH, self.HEIGHT)
+        self.setMaximumHeight(self.HEIGHT)
+
+    def refresh(self) -> None:
+        """Re-read the fields after an edit (the bank colour follows a renamed bank)."""
+        self.color, self.bank_name = bank_style(str(self.card.get("bank") or ""))
+        self.number = mask_card_number(str(self.card.get("number") or ""))
+        self.holder = str(self.card.get("holder") or "")
+        self.expiry = str(self.card.get("expiry") or "")
+        self.update()
+
+    def paintEvent(self, event: Any) -> None:  # noqa: N802 - Qt naming
+        """Paint the card: a brand gradient, a chip, the number, the holder and the expiry."""
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
+        base = QColor(self.color)
+        gradient.setColorAt(0.0, base.lighter(112))
+        gradient.setColorAt(1.0, base.darker(145))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(gradient)
+        painter.drawRoundedRect(rect, 16, 16)
+
+        # soft highlight band, so the flat colour does not look like a rectangle
+        painter.setBrush(QColor(255, 255, 255, 22))
+        painter.drawEllipse(QRectF(rect.left() - 60, rect.top() - 90, rect.width() * 0.9, 200))
+
+        white = QColor("#ffffff")
+        painter.setPen(white)
+        bank_font = QFont(self.font())
+        bank_font.setPointSize(bank_font.pointSize() + 3)
+        bank_font.setBold(True)
+        painter.setFont(bank_font)
+        painter.drawText(
+            QRectF(rect.left() + 18, rect.top() + 14, rect.width() - 36, 28),
+            int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+            self.bank_name,
+        )
+
+        # chip
+        chip = QRectF(rect.left() + 20, rect.top() + 58, 42, 32)
+        painter.setBrush(QColor("#e8c56a"))
+        painter.drawRoundedRect(chip, 6, 6)
+
+        number_font = QFont(self.font())
+        number_font.setFamilies(["DejaVu Sans Mono", "Consolas", "monospace"])
+        number_font.setPointSize(number_font.pointSize() + 4)
+        number_font.setBold(True)
+        painter.setFont(number_font)
+        #: A card number is LTR even inside an RTL window; the painter would mirror the groups.
+        painter.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        painter.drawText(
+            QRectF(rect.left() + 18, rect.top() + 104, rect.width() - 36, 34),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            self.number or "•••• •••• •••• ••••",
+        )
+        painter.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+
+        small = QFont(self.font())
+        small.setPointSize(max(7, small.pointSize() - 1))
+        painter.setFont(small)
+        painter.setPen(QColor(255, 255, 255, 210))
+        painter.drawText(
+            QRectF(rect.left() + 18, rect.bottom() - 52, rect.width() - 36, 20),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            self.expiry or "",
+        )
+        painter.drawText(
+            QRectF(rect.left() + 18, rect.bottom() - 32, rect.width() - 36, 22),
+            int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+            self.holder or "",
+        )
+        painter.end()
+
+
+def split_notes(text: str) -> tuple[str, str]:
+    """Split a body into its ``label: value`` region and the free-text note (below ``##``)."""
+    lines = str(text or "").splitlines()
+    for index, line in enumerate(lines):
+        if line.strip().startswith("##"):
+            head = "\n".join(lines[:index])
+            note = "\n".join(lines[index:]).lstrip("#").strip()
+            return head, note
+    return str(text or ""), ""
 
 
 class SecretViewer(QDialog):
@@ -86,6 +249,19 @@ class SecretViewer(QDialog):
         self.path_label = QLabel(path, self)
         self.path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self.path_label)
+
+        #: Two tabs, like KeePassXC: the entry (where every value is edited) and its note, which
+        #: is read-only — the note is prose, the editable things are the card/login fields.
+        self.tabs = QTabWidget(self)
+        self.tab_entry = QWidget(self.tabs)
+        self.entry_layout = QVBoxLayout(self.tab_entry)
+        self.entry_layout.setContentsMargins(8, 8, 8, 8)
+        self.tab_note = QWidget(self.tabs)
+        self.note_layout = QVBoxLayout(self.tab_note)
+        self.note_layout.setContentsMargins(8, 8, 8, 8)
+        self.tabs.addTab(self.tab_entry, "")
+        self.tabs.addTab(self.tab_note, "")
+        layout.addWidget(self.tabs, 1)
 
         # --- per-field copy actions for a credential body ---
         # The values exist only inside this dialog (the agent/bridge never receive a secretfile's
@@ -124,11 +300,141 @@ class SecretViewer(QDialog):
         self.copy_pin2_button.clicked.connect(self.copy_pin2)
         self.copy_pin2_button.setVisible(bool(self.card_pin2))
         actions.addWidget(self.copy_pin2_button)
+        #: «افزودن OTP» sits with the other field actions: the OTP box itself is hidden while the
+        #: body has no code, so a button inside it could never be the way to add one.
+        self._otp_value = totp.otp_value_from_body(text)
+        #: Only an entry that already looks like a login/card may gain a code — a plain secret
+        #: note is not a credential, and a button offering an OTP field there would be noise.
+        is_entry = bool(
+            self.username or self.password or self.card_number or self.card_cvv2
+            or self.card_pin2 or parsed.get("site") or parsed.get("url")
+        )
+        self.add_otp_button = QPushButton(self.field_actions)
+        self.add_otp_button.clicked.connect(lambda: self.add_otp())
+        self.add_otp_button.setVisible(is_entry and not bool(self._otp_value))
+        actions.addWidget(self.add_otp_button)
+        self.change_otp_button = QPushButton(self.field_actions)
+        self.change_otp_button.clicked.connect(self.change_otp)
+        self.change_otp_button.setVisible(bool(self._otp_value))
+        actions.addWidget(self.change_otp_button)
         actions.addStretch(1)
         self.field_actions.setVisible(
-            bool(self.username or self.password or self.card_number or self.card_cvv2 or self.card_pin2)
+            bool(self.username or self.password or self.card_number or self.card_cvv2
+                 or self.card_pin2 or (is_entry and not self._otp_value))
         )
-        layout.addWidget(self.field_actions)
+        self.entry_layout.addWidget(self.field_actions)
+
+        # --- the entry as a form (KeePassXC-like): a row per value, with copy and edit on the
+        #     row itself, the note below in its own block, and the raw body behind a toggle.
+        self.parsed = parsed
+        self.is_card = bool(parsed.get("is_card"))
+        self.card = dict(parsed.get("card") or {})
+        self.card_preview: BankCardWidget | None = None
+        if self.is_card and (self.card.get("number") or self.card.get("sheba")):
+            self.card_preview = BankCardWidget(self.card, self)
+            self.entry_layout.addWidget(self.card_preview)
+
+        _head, note_text = split_notes(text or "")
+        rows: list[tuple[str, str, str, tuple[str, ...], bool]] = []
+        if self.is_card:
+            if self.card.get("bank"):
+                rows.append(("viewer.card_bank", str(self.card["bank"]), str(self.card.get("bank") or ""), credentials.CARD_LABEL_ALIASES["bank"], False))
+            if self.card.get("holder"):
+                rows.append(("viewer.card_holder", str(self.card["holder"]), str(self.card.get("holder") or ""), credentials.CARD_LABEL_ALIASES["holder"], False))
+            if self.card.get("expiry"):
+                rows.append(("viewer.card_expiry", str(self.card.get("expiry")), str(self.card.get("expiry") or ""), credentials.CARD_LABEL_ALIASES["expiry"], False))
+            if self.card.get("cvv2"):
+                rows.append(("viewer.card_cvv2", str(self.card.get("cvv2")), str(self.card.get("cvv2") or ""), credentials.CARD_LABEL_ALIASES["cvv2"], True))
+            if self.card.get("pin2"):
+                rows.append(("viewer.card_pin2", str(self.card.get("pin2")), str(self.card.get("pin2") or ""), credentials.CARD_LABEL_ALIASES["pin2"], True))
+            if self.card.get("account"):
+                rows.append(("viewer.card_account", str(self.card.get("account")), str(self.card.get("account") or ""), credentials.CARD_LABEL_ALIASES["account"], False))
+            if self.card.get("sheba"):
+                rows.append(("viewer.card_sheba", str(self.card.get("sheba")), str(self.card.get("sheba") or ""), credentials.CARD_LABEL_ALIASES["sheba"], False))
+        else:
+            if self.username:
+                rows.append(("viewer.username", self.username, self.username, credentials.USERNAME_LABELS, False))
+            if self.password:
+                rows.append(("viewer.password", self.password, self.password, credentials.PASSWORD_LABELS, True))
+            if str(parsed.get("url") or ""):
+                rows.append(("viewer.url", str(parsed["url"]), str(parsed["url"]), credentials.URL_LABELS, False))
+            if str(parsed.get("site") or "") and not str(parsed.get("url") or ""):
+                rows.append(("viewer.site", str(parsed["site"]), str(parsed["site"]), credentials.SITE_LABELS, False))
+
+        self.fields_box = QWidget(self)
+        grid = QGridLayout(self.fields_box)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        self._field_values: list[tuple[QLabel, str, bool]] = []
+        self._reveal_buttons: list[tuple[QPushButton, QLabel, str]] = []
+        for row_index, (key, value, _raw, labels, secret) in enumerate(rows):
+            title = QLabel(i18n.tr(key), self.fields_box)
+            title.setStyleSheet("color: palette(mid);")
+            value_row = QWidget(self.fields_box)
+            value_layout = QHBoxLayout(value_row)
+            value_layout.setContentsMargins(0, 0, 0, 0)
+            value_layout.setSpacing(4)
+            shown = QLabel(value_row)
+            shown.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            shown.setLayoutDirection(Qt.LeftToRight)
+            shown.setProperty("rawValue", value)
+            shown.setText("•" * min(len(value), 12) if secret else value)
+            shown.setWordWrap(True)
+            value_layout.addWidget(shown, 1)
+            self._field_values.append((shown, value, secret))
+            if secret:
+                reveal = QPushButton("👁", value_row)
+                reveal.setFixedWidth(30)
+                reveal.setCheckable(True)
+                reveal.setToolTip(i18n.tr("viewer.reveal"))
+                reveal.toggled.connect(
+                    lambda checked, label=shown: label.setText(
+                        label.property("rawValue") if checked
+                        else "•" * min(len(str(label.property("rawValue") or "")), 12)
+                    )
+                )
+                value_layout.addWidget(reveal)
+                self._reveal_buttons.append((reveal, shown, value))
+            copy = QPushButton("📋", value_row)
+            copy.setFixedWidth(30)
+            copy.setToolTip(i18n.tr("viewer.copy_field"))
+            copy.clicked.connect(lambda _=False, raw=value: self._copy_field_value(raw, key))
+            value_layout.addWidget(copy)
+            edit = QPushButton("✎", value_row)
+            edit.setFixedWidth(30)
+            edit.setToolTip(i18n.tr("viewer.edit_field"))
+            edit.clicked.connect(
+                lambda _=False, label=shown, labels=labels, secret=secret, key=key:
+                self.edit_field(label, labels, key, secret=secret)
+            )
+            value_layout.addWidget(edit)
+            grid.addWidget(title, row_index, 0, Qt.AlignTop)
+            grid.addWidget(value_row, row_index, 1)
+        grid.setColumnStretch(1, 1)
+        self.fields_box.setVisible(bool(rows))
+        self.entry_layout.addWidget(self.fields_box)
+
+        self.notes_box = QWidget(self)
+        notes_layout = QVBoxLayout(self.notes_box)
+        notes_layout.setContentsMargins(0, 0, 0, 0)
+        notes_layout.setSpacing(2)
+        self.notes_title = QLabel(self.notes_box)
+        self.notes_label = QLabel(note_text, self.notes_box)
+        self.notes_label.setWordWrap(True)
+        self.notes_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.notes_label.setStyleSheet(
+            "background: palette(alternate-base); border-radius: 6px; padding: 8px;"
+        )
+        #: The tab itself is labelled «یادداشت»; a second title inside it was noise.
+        notes_layout.addWidget(self.notes_label, 1)
+        self.notes_box.setVisible(bool(note_text))
+        self.empty_note = QLabel(self.tab_note)
+        self.empty_note.setStyleSheet("color: palette(mid);")
+        self.note_layout.addWidget(self.empty_note)
+        self.note_layout.addWidget(self.notes_box, 1)
+        self.note_layout.addStretch(1)
+        self.empty_note.setVisible(not note_text)
 
         # --- live one-time code (hidden when the body carries no OTP field) ---
         self._otp_value = totp.otp_value_from_body(text)
@@ -171,7 +477,8 @@ class SecretViewer(QDialog):
         self._otp_sheet = ""
 
         self.otp_box.setVisible(self.otp is not None)
-        layout.addWidget(self.otp_box)
+        self.entry_layout.addWidget(self.otp_box)
+        self.entry_layout.addStretch(1)
 
         self.edit = QPlainTextEdit(self)
         self.edit.setReadOnly(False)
@@ -180,6 +487,8 @@ class SecretViewer(QDialog):
         edit_font.setFamilies(list(_MONOSPACE))
         self.edit.setFont(edit_font)
         self.edit.textChanged.connect(self._on_text_changed)
+        #: KeePassXC's shape: the form is the dialog, the raw body is an advanced view.
+        self.edit.setVisible(False)
         layout.addWidget(self.edit, 1)
 
         self._save_shortcut = QShortcut(QKeySequence.Save, self)
@@ -193,6 +502,10 @@ class SecretViewer(QDialog):
         self.copy_button = QPushButton(i18n.tr("viewer.copy"), self)
         self.copy_button.clicked.connect(self.copy_all)
         self.buttons.addButton(self.copy_button, QDialogButtonBox.ActionRole)
+        self.raw_button = QPushButton(i18n.tr("web.raw"), self)
+        self.raw_button.setCheckable(True)
+        self.raw_button.toggled.connect(self.edit.setVisible)
+        self.buttons.addButton(self.raw_button, QDialogButtonBox.ActionRole)
         self.buttons.addButton(QDialogButtonBox.Close)
         self.buttons.rejected.connect(self.close)
         self.buttons.clicked.connect(self._on_clicked)
@@ -211,6 +524,125 @@ class SecretViewer(QDialog):
         i18n.bind(self, self.retranslate)
 
     # --------------------------------------------------------------------- otp
+    def _copy_field_value(self, value: str, key: str) -> None:
+        """Copy one value from its own row (the notice names the field, never the value)."""
+        if not value:
+            return
+        QApplication.clipboard().setText(value)
+        notifications.notify(i18n.tr("notification.copied"), i18n.tr(key), tray=self._tray)
+
+    def _with_field(self, text: str, labels: tuple[str, ...], value: str) -> str:
+        """Return ``text`` with the first line whose label matches ``labels`` set to ``value``.
+
+        A missing field is inserted before the note region (the first ``##`` line), exactly where
+        the body format expects its fields.
+        """
+        wanted = {label.strip().lower() for label in labels}
+        lines = str(text or "").splitlines()
+        out: list[str] = []
+        done = False
+        for line in lines:
+            key, sep, _rest = line.partition(":")
+            if sep and not done and key.strip().lower() in wanted:
+                out.append(f"{key.strip()}: {value}")
+                done = True
+            else:
+                out.append(line)
+        if not done:
+            cut = next(
+                (index for index, line in enumerate(out) if line.strip().startswith("##")),
+                len(out),
+            )
+            head = out[:cut]
+            tail = out[cut:]
+            out = head + [f"{labels[0]}: {value}"] + ([""] + tail if tail else [])
+        result = "\n".join(out)
+        if str(text or "").endswith("\n") and not result.endswith("\n"):
+            result += "\n"
+        return result
+
+    def edit_field(
+        self,
+        label: QLabel,
+        labels: tuple[str, ...],
+        key: str,
+        *,
+        secret: bool = False,
+    ) -> bool:
+        """Change one field in place: the dialog asks, the body is rewritten, the row follows."""
+        current = str(label.property("rawValue") or "")
+        value, accepted = QInputDialog.getText(
+            self,
+            i18n.tr("viewer.edit_field"),
+            i18n.tr(key),
+            QLineEdit.EchoMode.Password if secret else QLineEdit.EchoMode.Normal,
+            current,
+        )
+        if not accepted:
+            return False
+        new = str(value or "").strip()
+        if new == current:
+            return True
+        self.edit.setPlainText(self._with_field(self.edit.toPlainText(), labels, new))
+        label.setProperty("rawValue", new)
+        revealed = any(
+            button.isChecked() for button, shown, _raw in self._reveal_buttons if shown is label
+        )
+        label.setText(new if (not secret or revealed) else "•" * min(len(new), 12))
+        if self.card_preview is not None:
+            field = {
+                "viewer.card_bank": "bank",
+                "viewer.card_holder": "holder",
+                "viewer.card_expiry": "expiry",
+                "viewer.card_cvv2": "cvv2",
+                "viewer.card_pin2": "pin2",
+                "viewer.card_account": "account",
+                "viewer.card_sheba": "sheba",
+            }.get(key)
+            if field:
+                self.card_preview.card[field] = new
+                self.card_preview.refresh()
+        return True
+
+    def change_otp(self) -> bool:
+        """Replace the body's OTP value with a new one."""
+        return self.add_otp(replace=True)
+
+    def add_otp(self, value: str | None = None, *, replace: bool = False) -> bool:
+        """Append an OTP field to the body (a pasted ``otpauth://`` URI or a base32 seed)."""
+        if value is None:
+            value, accepted = QInputDialog.getText(
+                self,
+                i18n.tr("viewer.add_otp"),
+                i18n.tr("viewer.add_otp_prompt"),
+            )
+            if not accepted:
+                return False
+        text = str(value or "").strip()
+        if not text:
+            return False
+        body = self._with_field(self.edit.toPlainText(), credentials.OTP_LABELS, text)
+        self.edit.setPlainText(body)
+        self._rebuild_otp(body)
+        self.add_otp_button.setVisible(False)
+        self.change_otp_button.setVisible(True)
+        if self._on_save is not None:
+            self.save()
+        return True
+
+    def _rebuild_otp(self, text: str) -> None:
+        """Re-read the OTP field from ``text`` and show/hide the live code box."""
+        self._otp_value = totp.otp_value_from_body(text)
+        self.otp = totp.value_to_code(self._otp_value) if self._otp_value else None
+        self.otp_box.setVisible(self.otp is not None)
+        self.change_otp_button.setVisible(bool(self._otp_value))
+        self.add_otp_button.setVisible(not bool(self._otp_value))
+        if self.otp is not None and self.otp.live:
+            self._timer.start()
+        else:
+            self._timer.stop()
+        self._render_otp()
+
     def refresh_otp(self, at: float | None = None) -> None:
         """Regenerate the code (the timer's slot; ``at`` is for the tests) and re-render."""
         if not self._otp_value:
@@ -449,6 +881,16 @@ class SecretViewer(QDialog):
         if hasattr(self, "save_button"):
             self.save_button.setText(i18n.tr("viewer.save"))
         self.copy_button.setText(i18n.tr("viewer.copy"))
+        self.notes_title.setText(i18n.tr("viewer.notes"))
+        self.add_otp_button.setText(i18n.tr("viewer.add_otp"))
+        self.change_otp_button.setText(i18n.tr("viewer.change_otp"))
+        self.raw_button.setText(i18n.tr("web.raw"))
+        self.tabs.setTabText(0, i18n.tr("viewer.tab_entry"))
+        self.tabs.setTabText(1, i18n.tr("viewer.tab_note"))
+        self.empty_note.setText(i18n.tr("viewer.no_note"))
+        close_button = self.buttons.button(QDialogButtonBox.Close)
+        if close_button is not None:
+            close_button.setText(i18n.tr("web.close"))
         self.copy_username_button.setText(i18n.tr("viewer.copy_username"))
         self.copy_password_button.setText(i18n.tr("viewer.copy_password"))
         self.copy_card_button.setText(i18n.tr("viewer.copy_card"))

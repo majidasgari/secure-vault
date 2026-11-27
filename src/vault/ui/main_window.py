@@ -528,13 +528,46 @@ class MainWindow(QMainWindow):
         by retyping the whole name from an empty box was the wrong way round.
         """
         current = str(path).rstrip("/").rsplit("/", 1)[-1]
-        name, ok = QInputDialog.getText(
-            self, i18n.tr("dialog.rename"), i18n.tr("dialog.rename_prompt"), text=current
-        )
-        if not ok or not name.strip() or name.strip() == current:
-            return
+        emoji: str | None = None
+        previous_emoji: str | None = None
+        entry = self.controller.stat(path)
+        if bool(entry.get("is_dir")):
+            #: A folder has a face as well as a name: both are edited in the same dialog.
+            from .folder_dialog import prompt_folder
+
+            previous_emoji = str(entry.get("emoji") or "") or None
+            try:
+                groups = self.controller.dispatch_ui("vault.emoji_palette", {}).get("groups", [])
+            except Exception:  # noqa: BLE001 - the palette is a convenience, not a requirement
+                groups = []
+            result = prompt_folder(
+                self,
+                title=i18n.tr("dialog.rename"),
+                prompt=i18n.tr("dialog.rename_prompt"),
+                name=current,
+                emoji=previous_emoji or "",
+                groups=groups,
+            )
+            if result is None:
+                return
+            name, emoji = result
+            if not name or (name == current and emoji == previous_emoji):
+                return
+        else:
+            name, ok = QInputDialog.getText(
+                self, i18n.tr("dialog.rename"), i18n.tr("dialog.rename_prompt"), text=current
+            )
+            if not ok or not name.strip() or name.strip() == current:
+                return
         parent = path.rsplit("/", 1)[0] if "/" in path.strip("/") else ""
         destination = f"{parent}/{name.strip()}" if parent else f"/{name.strip()}"
+        if bool(entry.get("is_dir")) and emoji != previous_emoji:
+            try:
+                self.controller.dispatch_ui(
+                    "vault.set_emoji", {"path": self.controller._api(destination), "emoji": emoji}
+                )
+            except Exception:  # noqa: BLE001 - a label must not block a rename
+                pass
         result = self.controller.rename_path(path, destination)
         if not result:
             return

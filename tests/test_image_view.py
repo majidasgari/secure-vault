@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
     from PySide6.QtCore import QBuffer, QByteArray
-    from PySide6.QtGui import QColor, QPixmap
+    from PySide6.QtGui import QColor, QGuiApplication, QPixmap
     from PySide6.QtWidgets import QApplication
 
     HAVE_QT = True
@@ -122,6 +122,34 @@ class ImageViewerTest(unittest.TestCase):
         dark.apply_theme()
         self.assertIn(theme.colors()["code_bg"], dark.canvas.styleSheet())
         self.assertNotEqual(theme.colors()["code_bg"], palette_colors(True)["code_bg"])
+
+    def test_save_writes_the_original_bytes(self) -> None:
+        """The saved file is the vault's picture, not the scaled/zoomed copy on screen."""
+        data = png_bytes(6, 4)
+        dialog = image_view.ImageViewer(None, "/notes/shot.png", data)
+        self.addCleanup(dialog.close)
+        dialog.step_zoom(3)  # the view is zoomed; the saved bytes must not follow it
+        target = os.path.join(os.path.dirname(__file__), "_saved_shot.png")
+        self.addCleanup(lambda: os.path.exists(target) and os.remove(target))
+        self.assertTrue(dialog.save_to(target))
+        with open(target, "rb") as handle:
+            self.assertEqual(handle.read(), data)
+
+    def test_copy_puts_the_picture_on_the_clipboard(self) -> None:
+        dialog = image_view.ImageViewer(None, "/notes/shot.png", png_bytes(6, 4))
+        self.addCleanup(dialog.close)
+        self.assertTrue(dialog.copy_image())
+        pasted = QGuiApplication.clipboard().pixmap()
+        self.assertFalse(pasted.isNull())
+        self.assertEqual((pasted.width(), pasted.height()), (6, 4))
+
+    def test_save_and_copy_buttons_are_present(self) -> None:
+        dialog = image_view.ImageViewer(None, "/notes/shot.png", png_bytes())
+        self.addCleanup(dialog.close)
+        self.assertTrue(dialog.save_button.isEnabled())
+        self.assertTrue(dialog.copy_button.isEnabled())
+        self.assertIn(i18n.tr("image.save"), dialog.save_button.text())
+        self.assertIn(i18n.tr("image.copy"), dialog.copy_button.text())
 
     def test_info_line_reports_the_size(self) -> None:
         dialog = image_view.ImageViewer(None, "/notes/shot.png", png_bytes(6, 4))

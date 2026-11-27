@@ -7,7 +7,7 @@ import unittest
 from support import tmp_vault
 
 from vault.core import learning
-from vault.errors import BadRequest, NotFound, VaultLocked
+from vault.errors import BadRequest, NotFound, PermissionDenied, VaultLocked
 
 DAY = learning.DAY_MS
 
@@ -148,3 +148,92 @@ class LearningSessionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LearningExcerptTest(unittest.TestCase):
+    """Text cards: a passage of a note, scheduled on its own (a note can contribute several)."""
+
+    def setUp(self) -> None:
+        self.session = tmp_vault()
+        self.session.mkdir("notes")
+        self.session.write_file(
+            "notes/places.md",
+            "# مکان\n\n## خانه\n\nخانه یعنی همین مختصات.\n\n## شرکت\n\nشرکت هم یک نقطه است.\n".encode(),
+        )
+        self.session.write_file("notes/other.md", b"# Other\n\ntext\n")
+
+    def tearDown(self) -> None:
+        self.session.close()
+
+    def _cards(self) -> list[dict]:
+        listing = self.session.learning_excerpts()
+        return listing["due"] + listing["upcoming"]
+
+    def test_a_passage_becomes_its_own_card(self) -> None:
+        card = self.session.learning_excerpt_add(
+            "notes/places.md", "خانه یعنی همین مختصات.", "خانه"
+        )
+        self.assertEqual(card["path"], "/notes/places.md")
+        self.assertEqual(card["heading"], "خانه")
+        self.assertEqual(card["text"], "خانه یعنی همین مختصات.")
+        self.assertEqual(card["stage"], 0)
+        #: A new card is due tomorrow, like a note entering learning.
+        self.assertGreater(card["due"], card["created"])
+        self.assertEqual([entry["id"] for entry in self._cards()], [card["id"]])
+
+    def test_two_passages_of_one_note_are_two_cards(self) -> None:
+        first = self.session.learning_excerpt_add("notes/places.md", "خانه یعنی همین مختصات.")
+        second = self.session.learning_excerpt_add("notes/places.md", "شرکت هم یک نقطه است.")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(len(self._cards()), 2)
+        self.assertEqual(sorted(entry["text"] for entry in self._cards()),
+                         sorted([first["text"], second["text"]]))
+
+    def test_the_same_passage_is_not_added_twice(self) -> None:
+        first = self.session.learning_excerpt_add("notes/places.md", "یک متن")
+        again = self.session.learning_excerpt_add("notes/places.md", "  یک متن  ")
+        self.assertEqual(first["id"], again["id"])
+        self.assertEqual(len(self._cards()), 1)
+
+    def test_a_passage_is_sealed_in_the_index(self) -> None:
+        marker = "مختصات-سرّی-آزمایش"
+        self.session.learning_excerpt_add("notes/places.md", marker)
+        self.session.flush()
+        db = (self.session.home / "meta.sqlite").read_bytes()
+        self.assertNotIn(marker.encode("utf-8"), db)
+
+    def test_review_advances_only_that_card(self) -> None:
+        first = self.session.learning_excerpt_add("notes/places.md", "اول")
+        second = self.session.learning_excerpt_add("notes/places.md", "دوم")
+        reviewed = self.session.learning_excerpt_seen(first["id"])
+        self.assertEqual(reviewed["stage"], 1)
+        by_id = {entry["id"]: entry for entry in self._cards()}
+        self.assertEqual(by_id[first["id"]]["stage"], 1)
+        self.assertEqual(by_id[second["id"]]["stage"], 0)
+        for _ in range(learning.TOTAL_STAGES - 1):
+            self.session.learning_excerpt_seen(first["id"])
+        self.assertNotIn(first["id"], [entry["id"] for entry in self._cards()])
+        self.assertIn(second["id"], [entry["id"] for entry in self._cards()])
+
+    def test_stop_removes_the_card_but_not_the_note(self) -> None:
+        card = self.session.learning_excerpt_add("notes/places.md", "متنی")
+        self.assertEqual(self.session.learning_excerpt_stop(card["id"])["removed"], True)
+        self.assertEqual(self._cards(), [])
+        self.assertIsNotNone(self.session.index.get_file("notes/places.md"))
+
+    def test_secret_and_empty_passages_are_refused(self) -> None:
+        self.session.set_sensitivity("notes/other.md", "secret")
+        with self.assertRaises(PermissionDenied):
+            self.session.learning_excerpt_add("notes/other.md", "متن محرمانه")
+        with self.assertRaises(BadRequest):
+            self.session.learning_excerpt_add("notes/places.md", "   ")
+
+    def test_rename_and_delete_follow_the_card(self) -> None:
+        card = self.session.learning_excerpt_add("notes/places.md", "متنی")
+        self.session.move("notes/places.md", "notes/places-2.md")
+        cards = self._cards()
+        self.assertEqual(cards[0]["path"], "/notes/places-2.md")
+        self.session.delete("notes/places-2.md")
+        self.assertEqual(self._cards(), [])
+        self.assertIsNone(self.session.index.get_file("notes/places-2.md"))
+        self.assertNotEqual(card["id"], 0)
