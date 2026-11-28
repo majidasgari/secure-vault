@@ -18,27 +18,127 @@
 </head>
 <body>
   <div id="login-view" class="view">
-    <form id="login-form" class="login-card" autocomplete="off">
-      <h1 data-i18n="web.title"></h1>
-      <p class="muted" data-i18n="web.subtitle"></p>
-      <div id="token-block" hidden>
-        <label for="token-input" data-i18n="web.token"></label>
-        <input id="token-input" name="token" type="password" autocomplete="off"
-               spellcheck="false" data-i18n-placeholder="web.token_placeholder">
-        <p class="hint" data-i18n="web.token_hint"></p>
-      </div>
-      <button id="token-toggle" type="button" class="link" data-i18n="web.have_token" hidden></button>
-      <p id="claim-hint" class="hint" data-i18n="web.claim_hint" hidden></p>
-      <label for="password-input" data-i18n="unlock.password"></label>
-      <input id="password-input" name="password" type="password"
-             autocomplete="current-password" data-i18n-placeholder="unlock.password_placeholder">
-      <button id="unlock-button" type="submit" class="primary" data-i18n="web.unlock_button"></button>
-      <button id="fingerprint-button" type="button" data-i18n="web.fingerprint" hidden></button>
-      <p id="fingerprint-hint" class="hint" data-i18n="web.fingerprint_hint" hidden></p>
-      <p id="login-error" class="error" hidden></p>
-      <p id="login-lockout" class="warn" hidden></p>
+    <div class="login-scene" aria-hidden="true">
+      <span class="login-orb login-orb--a"></span>
+      <span class="login-orb login-orb--b"></span>
+      <span class="login-orb login-orb--c"></span>
+      <span class="login-grid"></span>
+    </div>
+
+    <form id="login-form" class="login-card" autocomplete="off" novalidate>
       <select id="lang-select-login" class="lang-select" data-i18n-title="web.language"
               data-i18n-aria="web.language" hidden></select>
+
+      <div class="login-brand" aria-hidden="true">
+        <span class="login-brand__badge">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+               stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4.5" y="10.5" width="15" height="10" rx="3"></rect>
+            <path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"></path>
+            <circle cx="12" cy="15.2" r="1.4" fill="currentColor" stroke="none"></circle>
+            <path d="M12 16.6v1.4"></path>
+          </svg>
+        </span>
+      </div>
+
+      <header class="login-head">
+        <h1 data-i18n="web.title"></h1>
+        <p id="login-subtitle" class="login-subtitle" data-i18n="web.subtitle"></p>
+      </header>
+
+      <div class="login-fields">
+        <div id="token-block" class="login-field" hidden>
+          <label for="token-input" data-i18n="web.token"></label>
+          <div class="login-input">
+            <span class="login-input__icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="8" cy="15" r="4"></circle>
+                <path d="m10.8 12.2 8.2-8.2"></path>
+                <path d="m15 6 2.5 2.5"></path>
+                <path d="m18 3 3 3"></path>
+              </svg>
+            </span>
+            <input id="token-input" name="token" type="password" autocomplete="off"
+                   autocapitalize="off" spellcheck="false"
+                   aria-describedby="token-hint"
+                   data-i18n-placeholder="web.token_placeholder">
+          </div>
+          <p id="token-hint" class="hint" data-i18n="web.token_hint"></p>
+        </div>
+
+        <button id="token-toggle" type="button" class="link login-token-toggle"
+                data-i18n="web.have_token" hidden></button>
+        <p id="claim-hint" class="hint login-claim" data-i18n="web.claim_hint" hidden></p>
+
+        <div class="login-field">
+          <label for="password-input" data-i18n="unlock.password"></label>
+          <div class="login-input">
+            <span class="login-input__icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4.5" y="10.5" width="15" height="9.5" rx="3"></rect>
+                <path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"></path>
+              </svg>
+            </span>
+            <input id="password-input" name="password" type="password"
+                   autocomplete="current-password" aria-describedby="caps-hint"
+                   data-i18n-placeholder="unlock.password_placeholder">
+            <button id="password-toggle" type="button" class="login-eye"
+                    data-i18n-aria="web.password_show" aria-pressed="false">
+              <svg class="eye-open" width="20" height="20" viewBox="0 0 24 24" fill="none"
+                   stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+                   stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+              <svg class="eye-closed" width="20" height="20" viewBox="0 0 24 24" fill="none"
+                   stroke="currentColor" stroke-width="1.7" stroke-linecap="round"
+                   stroke-linejoin="round" aria-hidden="true">
+                <path d="m3 3 18 18"></path>
+                <path d="M10.6 6.1A9.7 9.7 0 0 1 12 6c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3 3.8"></path>
+                <path d="M6.2 6.7A16.7 16.7 0 0 0 2.5 12S6 18.5 12 18.5a9.6 9.6 0 0 0 4.1-.9"></path>
+                <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"></path>
+              </svg>
+            </button>
+          </div>
+          <p id="caps-hint" class="login-caps" data-i18n="unlock.caps_lock" hidden></p>
+        </div>
+      </div>
+
+      <p id="login-error" class="login-error" role="alert" hidden></p>
+      <p id="login-lockout" class="login-lockout" role="status" hidden></p>
+
+      <button id="unlock-button" type="submit" class="primary login-submit">
+        <span class="login-spinner" aria-hidden="true"></span>
+        <span id="unlock-label" data-i18n="web.unlock_button"></span>
+      </button>
+
+      <div id="fingerprint-block" class="login-fingerprint" hidden>
+        <div class="login-divider" aria-hidden="true"><span data-i18n="web.or"></span></div>
+        <button id="fingerprint-button" type="button" class="login-fingerprint__button" hidden>
+          <span class="login-fingerprint__icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"></path>
+              <path d="M14 13.12c0 2.38 0 6.38-1 8.88"></path>
+              <path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"></path>
+              <path d="M2 12a10 10 0 0 1 18-6"></path>
+              <path d="M2 16h.01"></path>
+              <path d="M21.8 16c.2-2 .131-5.354 0-6"></path>
+              <path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"></path>
+              <path d="M8.65 22c.21-.66.45-1.32.57-2"></path>
+              <path d="M9 6.8a6 6 0 0 1 9 5.2v2"></path>
+            </svg>
+          </span>
+          <span id="fingerprint-title" class="login-fingerprint__title"
+                data-i18n="web.fingerprint"></span>
+        </button>
+        <p id="fingerprint-hint" class="hint login-fingerprint__hint" role="status"
+           aria-live="polite" data-i18n="web.fingerprint_hint" hidden></p>
+      </div>
+
+      <p class="login-foot" data-i18n="web.login_footer"></p>
     </form>
   </div>
 

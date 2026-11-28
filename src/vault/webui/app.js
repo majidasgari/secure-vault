@@ -269,61 +269,161 @@
   }
 
   /* ------------------------------------------------------------------ auth */
+  var loginBusy = false;
+
   function onUnauthorized() {
     state.token = "";
     try { sessionStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ }
     showLogin(t("web.bad_token"));
   }
 
+  function setFingerprintTitle(key) {
+    // The button's label is its own element now: setting `button.textContent` would wipe the
+    // fingerprint icon (and the waiting animation with it).
+    var title = $("#fingerprint-title");
+    if (!title) { return; }
+    title.setAttribute("data-i18n", key);
+    title.textContent = t(key);
+  }
+
+  function fingerprintOffered() {
+    // Quick unlock answers for this vault and this machine only.
+    var info = state.quickUnlock || {};
+    return info.ok === true && info.enabled === true && info.loopback === true;
+  }
+
+  function setLoginFieldsDisabled(disabled) {
+    ["#password-input", "#token-input", "#password-toggle"].forEach(function (selector) {
+      var el = $(selector);
+      if (el) { el.disabled = disabled; }
+    });
+    var submit = $("#unlock-button");
+    if (submit) { submit.disabled = disabled; }
+  }
+
+  function resetLoginComposer() {
+    var password = $("#password-input");
+    var eye = $("#password-toggle");
+    var caps = $("#caps-hint");
+    var card = $("#login-form");
+    var block = $("#fingerprint-block");
+    if (password) { password.value = ""; password.type = "password"; }
+    if (eye) {
+      eye.setAttribute("data-i18n-aria", "web.password_show");
+      eye.setAttribute("aria-label", t("web.password_show"));
+      eye.setAttribute("aria-pressed", "false");
+    }
+    if (caps) { caps.hidden = true; }
+    if (card) { card.classList.remove("is-shaking"); }
+    if (block) { block.classList.remove("is-waiting"); }
+    setFingerprintTitle("web.fingerprint");
+    loginBusy = false;
+    setLoginBusy(false);
+  }
+
+  function shakeLogin() {
+    var card = $("#login-form");
+    if (!card) { return; }
+    card.classList.remove("is-shaking");
+    void card.offsetWidth;
+    card.classList.add("is-shaking");
+    card.addEventListener("animationend", function () {
+      card.classList.remove("is-shaking");
+    }, { once: true });
+  }
+
+  function setLoginBusy(busy, labelKey) {
+    loginBusy = busy;
+    setLoginFieldsDisabled(busy);
+    var button = $("#unlock-button");
+    var label = $("#unlock-label");
+    if (button) {
+      button.classList.toggle("is-busy", busy);
+      button.setAttribute("aria-busy", busy ? "true" : "false");
+    }
+    if (label) {
+      var key = labelKey || (busy ? "web.unlocking" : "web.unlock_button");
+      label.setAttribute("data-i18n", key);
+      label.textContent = t(key);
+    }
+    var fingerprint = $("#fingerprint-button");
+    if (fingerprint) { fingerprint.disabled = busy || !fingerprintOffered(); }
+  }
+
   function showLogin(message) {
+    if (state.token) { setTokenVisibility(true); } else { setTokenVisibility(false); }
     $("#app-view").hidden = true;
     $("#login-view").hidden = false;
     $("#login-error").hidden = !message;
     $("#login-error").textContent = message || "";
-    $("#password-input").value = "";
     $("#token-input").value = state.token || "";
+    resetLoginComposer();
     loadQuickUnlock();
+    var tokenBlock = $("#token-block");
+    var target = (tokenBlock && !tokenBlock.hidden) ? $("#token-input") : $("#password-input");
+    try { target.focus(); } catch (e) { /* ignore */ }
   }
 
   function loadQuickUnlock() {
     // Fingerprint quick unlock is offered only when a record exists for this vault *and*
     // the request would come from this machine (a phone on the LAN can never scan).
+    var block = $("#fingerprint-block");
     var button = $("#fingerprint-button");
-    if (!button || !state.token) { return; }
-    request("GET", "/api/session/quick-unlock").then(function (r) {
+    var hint = $("#fingerprint-hint");
+    if (!block || !button) { return Promise.resolve(); }
+    setFingerprintTitle("web.fingerprint");
+    block.classList.remove("is-waiting");
+    button.setAttribute("aria-busy", "false");
+    if (!state.token) {
+      state.quickUnlock = {};
+      block.hidden = true;
+      button.hidden = true;
+      return Promise.resolve();
+    }
+    return request("GET", "/api/session/quick-unlock").then(function (r) {
       var info = (r.ok && r.data) ? r.data : {};
       state.quickUnlock = info;
-      var offered = info.ok === true && info.enabled === true && info.loopback === true;
-      button.hidden = !offered;
-      button.disabled = false;
-      var hint = $("#fingerprint-hint");
-      if (!hint) { return; }
-      if (offered) {
-        hint.hidden = false;
-        hint.setAttribute("data-i18n", "web.fingerprint_hint");
-      } else if (info.ok === true && info.loopback === true && info.available === true) {
-        // A sensor is here but no record for this vault: enabling belongs to the desktop app.
-        hint.hidden = false;
-        hint.setAttribute("data-i18n", "web.fingerprint_setup");
-      } else {
-        hint.hidden = true;
+      var loopback = info.ok === true && info.loopback === true;
+      var offered = loopback && info.enabled === true;
+      var available = loopback && info.available === true;
+      var show = offered || available;
+      block.hidden = !show;
+      button.hidden = !show;
+      button.disabled = !offered;
+      if (!show) {
+        if (hint) { hint.hidden = true; }
         return;
       }
-      hint.textContent = t(hint.getAttribute("data-i18n"));
+      if (hint) {
+        // A sensor without a record is enabled from the desktop app, not here.
+        hint.hidden = false;
+        hint.setAttribute("data-i18n", offered ? "web.fingerprint_hint" : "web.fingerprint_setup");
+        hint.textContent = t(hint.getAttribute("data-i18n"));
+      }
       if (offered && info.fingers && info.fingers.length) {
         button.title = info.fingers.join(", ");
+      } else {
+        button.removeAttribute("title");
       }
-    }).catch(function () { button.hidden = true; });
+    }).catch(function () {
+      state.quickUnlock = {};
+      block.hidden = true;
+      button.hidden = true;
+    });
   }
 
   function handleFingerprint() {
+    var block = $("#fingerprint-block");
     var button = $("#fingerprint-button");
-    if (!button || button.disabled) { return; }
+    if (!button || button.disabled || !block || loginBusy) { return; }
     $("#login-error").hidden = true;
     $("#login-lockout").hidden = true;
+    loginBusy = true;
+    setLoginFieldsDisabled(true);
+    block.classList.add("is-waiting");
     button.disabled = true;
-    var label = button.textContent;
-    button.textContent = t("web.fingerprint_scanning");
+    button.setAttribute("aria-busy", "true");
+    setFingerprintTitle("web.fingerprint_scanning");
     request("POST", "/api/session/unlock-fingerprint", {}).then(function (r) {
       if (r.ok && r.data && r.data.ok === true) { return enterAfterQuickUnlock(); }
       var err = (r.data && r.data.error) || {};
@@ -332,9 +432,12 @@
     }).catch(function () {
       setLoginError(t("error.ERROR"));
     }).then(function () {
-      button.textContent = label;
-      button.disabled = false;
-      loadQuickUnlock();
+      loginBusy = false;
+      setLoginFieldsDisabled(false);
+      block.classList.remove("is-waiting");
+      button.setAttribute("aria-busy", "false");
+      setFingerprintTitle("web.fingerprint");
+      return loadQuickUnlock();
     });
   }
 
@@ -356,6 +459,13 @@
     if (block) { block.hidden = !!hasToken; }
     if (toggle) { toggle.hidden = !hasToken; }
     if (hint) { hint.hidden = !!hasToken; }
+    // The subtitle explains the token step only while that step is on screen.
+    var subtitle = $("#login-subtitle");
+    if (subtitle) {
+      var key = hasToken ? "web.subtitle_password" : "web.subtitle";
+      subtitle.setAttribute("data-i18n", key);
+      subtitle.textContent = t(key);
+    }
   }
 
   function claimToken() {
@@ -376,30 +486,103 @@
     $("#app-view").hidden = false;
   }
 
+  function bindLoginInputs() {
+    var password = $("#password-input");
+    var eye = $("#password-toggle");
+    var caps = $("#caps-hint");
+    var error = $("#login-error");
+    if (eye && password) {
+      eye.addEventListener("click", function () {
+        var show = password.type === "password";
+        password.type = show ? "text" : "password";
+        var key = show ? "web.password_hide" : "web.password_show";
+        eye.setAttribute("aria-pressed", show ? "true" : "false");
+        eye.setAttribute("data-i18n-aria", key);
+        eye.setAttribute("aria-label", t(key));
+        try {
+          password.focus();
+          password.setSelectionRange(password.value.length, password.value.length);
+        } catch (e) { /* ignore */ }
+      });
+    }
+    if (password && caps) {
+      var syncCaps = function (ev) {
+        if (typeof ev.getModifierState !== "function") { return; }
+        caps.hidden = !ev.getModifierState("CapsLock");
+      };
+      password.addEventListener("keydown", syncCaps);
+      password.addEventListener("keyup", syncCaps);
+      window.addEventListener("blur", function () { caps.hidden = true; });
+    }
+    [password, $("#token-input")].forEach(function (input) {
+      if (!input) { return; }
+      input.addEventListener("input", function () {
+        if (error && !error.hidden) {
+          error.hidden = true;
+          error.textContent = "";
+        }
+      });
+    });
+  }
+
   function handleLogin(event) {
     event.preventDefault();
-    var token = $("#token-input").value.trim();
+    if (loginBusy) { return; }
+    var tokenBlock = $("#token-block");
+    var needsToken = Boolean(tokenBlock && !tokenBlock.hidden);
+    var token = needsToken ? $("#token-input").value.trim() : "";
     var password = $("#password-input").value;
     $("#login-error").hidden = true;
     $("#login-lockout").hidden = true;
-    if (!token) { setLoginError(t("web.token")); return; }
-    request("POST", "/api/session/login", { body: { token: token } }).then(function (r) {
-      if (!r.ok || !r.data || r.data.ok !== true) {
-        setLoginError(t("error.UNAUTHORIZED"));
-        return null;
-      }
-      state.token = token;
-      try { sessionStorage.setItem(TOKEN_KEY, token); } catch (e) { /* ignore */ }
-      return loadCatalogue().then(function () {
+    if (needsToken && !token) {
+      setLoginError(t("web.token_required"));
+      try { $("#token-input").focus(); } catch (e) { /* ignore */ }
+      return;
+    }
+    if (!password) {
+      setLoginError(t("unlock.password_required"));
+      try { $("#password-input").focus(); } catch (e) { /* ignore */ }
+      return;
+    }
+    setLoginBusy(true);
+    var authorize;
+    if (needsToken) {
+      authorize = request("POST", "/api/session/login", { body: { token: token } })
+        .then(function (r) {
+          if (!r.ok || !r.data || r.data.ok !== true) {
+            setLoginError(t("web.bad_token"));
+            return false;
+          }
+          state.token = token;
+          try { sessionStorage.setItem(TOKEN_KEY, token); } catch (e) { /* ignore */ }
+          return true;
+        });
+    } else {
+      authorize = Promise.resolve(true);
+    }
+    authorize.then(function (ok) {
+      if (!ok) { return null; }
+      // A token is only known after the login call, so the sensor state is read now (not on
+      // the initial render when the token block is still in charge).
+      return loadQuickUnlock().then(loadCatalogue).then(function () {
         applyI18n();
         return doUnlock(password);
       });
-    }).catch(function () { setLoginError(t("error.ERROR")); });
+    }).catch(function () {
+      setLoginError(t("error.ERROR"));
+    }).then(function () {
+      setLoginBusy(false);
+      if (!$("#login-error").hidden) {
+        var target = (needsToken && !state.token) ? $("#token-input") : $("#password-input");
+        try { target.focus(); } catch (e) { /* ignore */ }
+      }
+    });
   }
 
   function setLoginError(message) {
     $("#login-error").hidden = false;
     $("#login-error").textContent = message;
+    if (message) { shakeLogin(); }
   }
 
   function doUnlock(password) {
@@ -4863,7 +5046,9 @@
     state.learnCard = null;
     state.learnBodyPath = null;
     $("#folder-tree").textContent = "";
-    $("#tag-chips").textContent = "";
+    // The tag chips render into a panel that may not exist in the current layout.
+    var tagChips = $("#tag-chips");
+    if (tagChips) { tagChips.textContent = ""; }
     $("#global-results").textContent = "";
     $("#learn-due").textContent = "";
     $("#learn-upcoming").textContent = "";
@@ -5047,6 +5232,7 @@
 
   function bind() {
     buildFormatToolbar();
+    bindLoginInputs();
     $("#login-form").addEventListener("submit", handleLogin);
     var fingerprintButton = $("#fingerprint-button");
     if (fingerprintButton) {
@@ -5059,6 +5245,12 @@
         if (block) { block.hidden = false; }
         var hint = $("#claim-hint");
         if (hint) { hint.hidden = true; }
+        var subtitle = $("#login-subtitle");
+        if (subtitle) {
+          subtitle.setAttribute("data-i18n", "web.subtitle");
+          subtitle.textContent = t("web.subtitle");
+        }
+        tokenToggle.hidden = true;
         try { $("#token-input").focus(); } catch (e) { /* ignore */ }
       });
     }
