@@ -1,0 +1,161 @@
+/* ============================================================
+   Secure Vault - desktop unlock page
+
+   The visual language is shared with the web login (styles.css); this file only adds
+   the pieces a standalone browser login does not need: the vault path and the desktop
+   actions (open another / create / restore, fingerprint enrolment and cancelling).
+   ============================================================ */
+
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("../../../assets/Vazirmatn-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Vazirmatn";
+  src: url("../../../assets/Vazirmatn-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+#login-view.unlock-shell {
+  padding: 22px 16px;
+}
+
+#login-form.login-card {
+  padding-top: 30px;
+}
+
+.unlock-shell .login-subtitle {
+  margin-bottom: 10px;
+}
+
+.unlock-vault {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto 18px;
+  padding: 3px 10px;
+  overflow: hidden;
+  border: 1px solid var(--login-input-border);
+  border-radius: 999px;
+  background: var(--login-soft);
+  color: var(--muted);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.72rem;
+  line-height: 1.7;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.unlock-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+  margin-top: 12px;
+}
+
+.unlock-action {
+  flex: 0 1 auto;
+  min-height: 30px;
+  padding: 2px 9px;
+  border: 1px solid var(--login-input-border);
+  border-radius: 9px;
+  background: var(--login-soft);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.72rem;
+  line-height: 1.6;
+  cursor: pointer;
+  transition:
+    border-color 0.2s ease,
+    background 0.2s ease,
+    color 0.2s ease;
+}
+
+.unlock-action:hover:not(:disabled) {
+  border-color: rgba(109, 124, 255, 0.45);
+  background: var(--login-soft-hover);
+  color: var(--text);
+}
+
+.unlock-action:focus-visible {
+  outline: 2px solid var(--login-focus);
+  outline-offset: 2px;
+}
+
+.unlock-action:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.unlock-fingerprint-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+  margin-top: 8px;
+}
+
+#login-view .login-fingerprint .login-divider {
+  margin: 18px 0 12px;
+}
+
+.unlock-status {
+  margin: 8px 2px 0;
+  font-size: 0.74rem;
+  line-height: 1.7;
+  color: var(--login-accent);
+  text-align: center;
+}
+
+#login-view .login-fingerprint__hint {
+  margin-top: 6px;
+  text-align: center;
+}
+
+#login-view .login-fingerprint__button {
+  min-height: 58px;
+}
+
+#login-view .login-foot {
+  margin-top: 16px;
+}
+
+#login-view .login-submit {
+  margin-top: 14px;
+}
+
+[data-theme="light"] .unlock-vault,
+[data-theme="light"] .unlock-action {
+  color: var(--muted);
+}
+
+@media (max-height: 620px) {
+  #login-view.unlock-shell {
+    padding-top: 12px;
+  }
+
+  #login-form.login-card {
+    padding-top: 22px;
+  }
+
+  .unlock-shell .login-brand {
+    margin-bottom: 14px;
+  }
+
+  .unlock-shell .login-subtitle {
+    margin-bottom: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #login-form.is-shaking {
+    animation: none !important;
+  }
+}

@@ -560,7 +560,12 @@ class VaultApplication(QObject):
             )
 
     def _show_window(self) -> None:
-        """Bring the main window to the front."""
+        """Bring the window the user needs to the front (unlock screen while locked)."""
+        if self.current_screen == "unlock" and self.unlock_screen is not None:
+            self.unlock_screen.show()
+            self.unlock_screen.raise_()
+            self.unlock_screen.activateWindow()
+            return
         if self.window is not None:
             self.window.show()
             self.window.raise_()
@@ -3073,6 +3078,14 @@ class VaultApplication(QObject):
             self.web = None
         if self.tray is not None:
             self.tray.hide()
+        if self.unlock_screen is not None:
+            # It owns a WebEngine page/profile now; release it explicitly for a clean tray quit.
+            teardown = getattr(self.unlock_screen, "shutdown", None)
+            if callable(teardown):
+                try:
+                    teardown()
+                except Exception:  # noqa: BLE001 - teardown must never block quitting
+                    pass
         if self.window is not None:
             self.window.set_quitting(True)
             teardown = getattr(self.window, "shutdown", None)
