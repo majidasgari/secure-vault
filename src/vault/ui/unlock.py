@@ -442,6 +442,47 @@ class UnlockScreen(QMainWindow):
             )
         except Exception:  # noqa: BLE001 - a torn-down page is not an error
             LOG.debug("could not push unlock state", exc_info=True)
+        self._fit_height()
+
+    def _fit_height(self) -> None:
+        """Grow the window to the page so the unlock form never shows a scrollbar."""
+        if not (self._web and self.page is not None):
+            return
+        self._fit_round = 0
+        self._measure_page()
+
+    def _measure_page(self) -> None:
+        """Ask the page for its content height (one measurement per round)."""
+        if self.page is None:
+            return
+        try:
+            self.page.runJavaScript(
+                "document.documentElement.scrollHeight", self._apply_page_height
+            )
+        except Exception:  # noqa: BLE001 - a torn-down page is not an error
+            LOG.debug("could not measure the unlock page", exc_info=True)
+
+    def _apply_page_height(self, value: Any) -> None:
+        """Resize to the measured content height (frame included) within the screen."""
+        view = self.view
+        if view is None:
+            return
+        try:
+            needed = int(value)
+        except (TypeError, ValueError):
+            return
+        chrome = max(self.height() - view.height(), 0)  # title bar + frame
+        target = max(self.minimumHeight(), needed + chrome)
+        screen = self.screen()
+        if screen is not None:
+            target = min(target, screen.availableGeometry().height())
+        if abs(self.height() - target) <= 4:
+            return
+        self.resize(self.width(), target)
+        # one resize can reflow the page, and the web font lands a beat later: measure again
+        self._fit_round += 1
+        if self._fit_round < 6:
+            QTimer.singleShot(120, self._measure_page)
 
     # ------------------------------------------------------------------ helpers
     def _controls_enabled(self) -> bool:
