@@ -8,20 +8,24 @@ against a scratch vault, exercises the flows and exits without ``app.exec()``).
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import json
 import logging
+import logging.handlers
 import os
 import sys
 import tempfile
+import threading
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, qInstallMessageHandler
 from PySide6.QtWidgets import QApplication, QDockWidget, QDialogButtonBox, QMessageBox
 
 from . import __version__
-from .config import DEFAULT_VAULT_HOME, runtime_dir, user_config
+from .config import DEFAULT_VAULT_HOME, runtime_dir, user_config, user_state_dir
 from .core import fingerprint, semantics
 from .core.session import VaultSession
 from .errors import Unauthorized
@@ -73,11 +77,115 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _setup_logging(debug: bool) -> None:
-    """Configure logging to stderr at INFO (or DEBUG)."""
-    logging.basicConfig(
-        level=logging.DEBUG if debug else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+#: Kept open for the process lifetime: :mod:`faulthandler` writes the native traceback of a hard
+#: crash (a Qt/Chromium segfault) into this file. Nothing else survives when the app dies.
+_fault_log: Any = None
+
+
+def _pyside_version() -> str:
+    """Return the Qt binding version (a crash report is useless without it)."""
+    try:
+        import PySide6
+
+        return str(PySide6.__version__)
+    except Exception:  # noqa: BLE001 - cosmetic only
+        return "?"
+
+
+def _install_crash_logging() -> None:
+    """Make a crash leave a trace: Python tracebacks, thread failures and Qt messages.
+
+    The Windows shortcut runs ``pythonw.exe -m vault``, so ``sys.stderr`` is ``None`` and an
+    unhandled exception used to kill the process with no record anywhere — the app simply
+    disappeared. All three hooks below write into ``gui.log`` (see :func:`_setup_logging`).
+    """
+
+    def _report(kind: str, exc_type: Any, exc: Any, tb: Any) -> None:
+        LOG.critical(
+            "%s:\n%s", kind, "".join(traceback.format_exception(exc_type, exc, tb))
+        )
+
+    def _excepthook(exc_type: Any, exc: Any, tb: Any) -> None:
+        _report("unhandled exception in the main thread", exc_type, exc, tb)
+        if sys.stderr is not None:
+            sys.__excepthook__(exc_type, exc, tb)
+
+    def _thread_hook(args: Any) -> None:
+        name = getattr(getattr(args, "thread", None), "name", None) or "?"
+        _report(
+            f"unhandled exception in thread {name}",
+            args.exc_type,
+            args.exc_value,
+            args.exc_traceback,
+        )
+
+    def _qt_message(mode: Any, context: Any, message: str) -> None:
+        name = getattr(mode, "name", str(mode))
+        if name in ("QtFatalMsg", "QtCriticalMsg"):
+            level = logging.ERROR
+        elif name == "QtWarningMsg":
+            level = logging.WARNING
+        else:
+            level = logging.DEBUG
+        LOG.log(level, "qt %s: %s (%s:%s)", name, message, context.file, context.line)
+
+    sys.excepthook = _excepthook
+    threading.excepthook = _thread_hook
+    try:
+        qInstallMessageHandler(_qt_message)
+    except Exception:  # noqa: BLE001 - the Qt handler is a bonus, not a requirement
+        pass
+
+
+def _setup_logging(debug: bool, *, to_file: bool = True) -> None:
+    """Log to stderr (when there is one) *and* to a rotating file in the state directory.
+
+    ``stderr`` alone is not enough on Windows: the Start-menu/Startup shortcut starts
+    ``pythonw.exe``, which has no console, so every line — including the traceback of the
+    failure that ended the process — was discarded. ``gui.log`` is what makes a crash
+    answerable after the fact; ``gui-fault.log`` holds the native traceback when the death is
+    inside Qt/Chromium rather than Python.
+    """
+    global _fault_log
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    handlers: list[logging.Handler] = []
+    if sys.stderr is not None:
+        stream = logging.StreamHandler(sys.stderr)
+        stream.setFormatter(formatter)
+        handlers.append(stream)
+    if to_file:
+        try:
+            state = user_state_dir()
+            state.mkdir(parents=True, exist_ok=True)
+            file_handler = logging.handlers.RotatingFileHandler(
+                state / "gui.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8"
+            )
+            file_handler.setFormatter(formatter)
+            handlers.append(file_handler)
+            _fault_log = open(state / "gui-fault.log", "a", encoding="utf-8", buffering=1)
+            faulthandler.enable(file=_fault_log, all_threads=True)
+        except OSError as exc:  # pragma: no cover - best effort
+            sys.stderr and print(f"could not open the gui log file: {exc}")
+    if handlers:
+        logging.basicConfig(
+            level=logging.DEBUG if debug else logging.INFO,
+            handlers=handlers,
+            format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+            force=True,
+        )
+    else:
+        #: No console and no writable file: keep the level, but never emit into ``stderr=None``.
+        root = logging.getLogger()
+        root.setLevel(logging.DEBUG if debug else logging.INFO)
+        root.addHandler(logging.NullHandler())
+    _install_crash_logging()
+    LOG.info(
+        "secure-vault %s starting pid=%s python=%s pyside=%s home=%s",
+        __version__,
+        os.getpid(),
+        sys.version.split()[0],
+        _pyside_version(),
+        user_config().data.get("last_vault_home") or DEFAULT_VAULT_HOME,
     )
 
 
@@ -559,7 +667,7 @@ def run_self_test(
 def main(argv: list[str] | None = None) -> int:
     """Run the GUI (or the self-test) and return the process exit code."""
     args = _parse_args(argv)
-    _setup_logging(args.debug)
+    _setup_logging(args.debug, to_file=not args.self_test)
 
     # QtWebEngine silently produces a blank page when its sandbox or GPU stack is unusable
     # (the "empty preview" symptom). These flags must be set before Qt starts.
@@ -626,6 +734,9 @@ def main(argv: list[str] | None = None) -> int:
         QTimer.singleShot(0, controller.create_vault)
     app.aboutToQuit.connect(controller.shutdown)
     code = app.exec()
+    #: The matching "started" line is written by ``_setup_logging``: a start without an exit is
+    #: what an abrupt death looks like in ``gui.log``.
+    LOG.info("secure-vault exiting cleanly (code=%s)", code)
     if lock_handle is not None:
         lock_handle.close()
     return int(code)

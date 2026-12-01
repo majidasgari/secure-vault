@@ -123,6 +123,10 @@ class ShellWindow(QMainWindow):
         self.page = ShellPage(profile, self.view)
         self.view.setPage(self.page)
         self.setCentralWidget(self.view)
+        #: A renderer that dies (Chromium out-of-memory, a GPU/sandbox failure) leaves the window
+        #: black with nothing in any log — and, under ``pythonw.exe``, not even a stderr line.
+        if hasattr(self.page, "renderProcessTerminated"):
+            self.page.renderProcessTerminated.connect(self._on_renderer_terminated)
 
         settings = self.page.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
@@ -174,6 +178,22 @@ class ShellWindow(QMainWindow):
         self._js(
             "window.vaultShellApp && window.vaultShellApp.setCalendar(%s)" % json.dumps(mode)
         )
+
+    def _on_renderer_terminated(self, status: Any, code: int) -> None:
+        """Log a dead render process and give the page one chance to come back.
+
+        Without this the window is simply blank: the page is gone, so every ``runJavaScript``
+        silently does nothing and the user reads it as a crash or a freeze.
+        """
+        LOG.error(
+            "the shell page's render process terminated (status=%s code=%s)", status, code
+        )
+        attempts = getattr(self, "_renderer_restarts", 0)
+        if attempts >= 2:
+            return
+        self._renderer_restarts = attempts + 1
+        self.page_dirty = False
+        QTimer.singleShot(200, self.view.reload)
 
     def _on_loaded(self, ok: bool) -> None:
         """Report a page that failed to load instead of showing an empty window."""

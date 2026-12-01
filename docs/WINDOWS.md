@@ -24,6 +24,7 @@ compiled, and the same source tree runs unchanged on Linux and Windows.
 | File modes | real `0600`/`0700` bits | none — protection is the per-user ACL of `%LOCALAPPDATA%`/`%APPDATA%` |
 | Fingerprint quick unlock | `fprintd` CLI | not available; `device_info` reports `fprintd_missing` and the feature stays off |
 | Session log | `~/.local/state/secure-vault/daemon.log` | `%LOCALAPPDATA%\secure-vault\state\daemon.log` |
+| GUI log (crash triage) | `~/.local/state/secure-vault/gui.log` | `%LOCALAPPDATA%\secure-vault\state\gui.log` (+ `gui-fault.log`) |
 
 Directories (the `XDG_*` variables still win when you set them, which is what the test
 suite and portable copies use):
@@ -50,6 +51,17 @@ force-kill (`taskkill /F`, or `terminate()` in the tests/tools) skips that clean
 leaves a stale `endpoint.json` pointing at a dead port; the next start overwrites it, and a
 client that finds a dead or foreign port is answered with `VAULT_NOT_RUNNING` or
 `UNAUTHORIZED` rather than a wrong result.
+
+**Diagnosing a crash.** The Start-menu/Startup shortcut starts `pythonw.exe`, which has no
+console: `stderr` is `None`, so without a file handler an exception that ends the process
+leaves no record anywhere (the app just disappears). `gui.log` therefore holds one
+`secure-vault … starting pid=… pyside=…` line per launch and a matching `exiting cleanly`
+line; a start with no exit line is an abrupt death, and the traceback above it (main thread,
+worker thread or a Qt message) is the reason. `gui-fault.log` receives the native traceback
+via `faulthandler` when the death is inside Qt/Chromium (a segfault) rather than Python.
+Launching `run.bat` instead of the shortcut also puts everything on the console, which is the
+quickest way to watch a crash live. `daemon.log` is unrelated to the GUI — it belongs to the
+headless `vault.daemon`.
 
 ## 2. Running from a checkout
 
