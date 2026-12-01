@@ -2334,6 +2334,9 @@ class VaultApplication(QObject):
                 self.session.sync_journal(max_ops=JOURNAL_SYNC_STEP, progress=report) or {}
             )
         except Exception as exc:  # noqa: BLE001 - report, never crash the window
+            #: The message alone is not enough to tell a transport failure from a bug: the traceback
+            #: (with the thread name) is what lands in gui.log and settles a crash report.
+            LOG.exception("journal sync slice failed")
             payload = {"error": error_message(exc)}
         self.journal_sync_finished.emit(payload)
 

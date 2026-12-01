@@ -2614,12 +2614,27 @@ class VaultSession:
             progress=progress,
         )
         index = self._require_index()
+        #: A crash report has to show whether a sync was in flight, on which thread, and how far it
+        #: got: the page drives slices on the GUI thread, the desktop dialog uses a worker thread,
+        #: and only the log can tell them apart afterwards.
+        LOG.info(
+            "sync_journal begin: thread=%s max_ops=%s",
+            threading.current_thread().name,
+            max_ops,
+        )
         pushed = transport.push(index, max_ops=max_ops)
         pending = self.pending_ops()
         if max_ops is not None and pending:
             # Still sending: the peer side waits for a call that finds nothing left to publish.
             self.flush()
             self._log(source=SOURCE_UI, tool="sync_journal", outcome="allow")
+            LOG.info(
+                "sync_journal slice: pushed=%s failed=%s pending=%d more=True thread=%s",
+                pushed["pushed"],
+                pushed["failed"],
+                len(pending),
+                threading.current_thread().name,
+            )
             return {
                 "pushed": int(pushed["pushed"]),
                 "push_failed": int(pushed["failed"]),
@@ -2639,6 +2654,16 @@ class VaultSession:
         self.flush()
         more = bool(pulled.get("more"))
         self._log(source=SOURCE_UI, tool="sync_journal", outcome="allow")
+        LOG.info(
+            "sync_journal done: pushed=%s failed=%s applied=%s duplicates=%s gaps=%d more=%s thread=%s",
+            pushed["pushed"],
+            pushed["failed"],
+            pulled["applied"],
+            pulled["duplicates"],
+            len(list(pulled["gaps"])),
+            more,
+            threading.current_thread().name,
+        )
         return {
             "pushed": int(pushed["pushed"]),
             "push_failed": int(pushed["failed"]),
