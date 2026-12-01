@@ -89,6 +89,10 @@ class VaultSession:
         self._journal_client: str | None = None
         #: True while remote ops are being applied — those must never be re-recorded as ours.
         self._applying_remote = False
+        #: The background journal-sync loop the UI starts and polls (``core/journal_job.py``).
+        self._journal_job: Any | None = None
+        #: Serialises journal syncs: the GUI, the agent socket thread and the job share one index.
+        self._journal_sync_lock = threading.RLock()
         #: Serialises semantic-index runs (manual rebuild vs the auto-index worker).
         self._semantic_lock = threading.RLock()
         self._semantic_queue: SemanticIndexQueue | None = None
@@ -391,6 +395,13 @@ class VaultSession:
 
     def lock(self) -> None:
         """Flush, wipe the master key and close the store and index."""
+        job = self._journal_job
+        if job is not None:
+            # A running background sync writes through the store/index that are about to close.
+            try:
+                job.stop(timeout=3.0)
+            except Exception:  # noqa: BLE001 - locking must never block on sync
+                pass
         manager = self._sync_manager
         if manager is not None and manager.syncing:
             # Stop a background mirror before the store/index close under it.
@@ -507,6 +518,18 @@ class VaultSession:
         if self._sync_manager is None:
             self._sync_manager = SyncManager(self, client=self._sync_client)
         return self._sync_manager
+
+    def journal_sync_job(self) -> Any:
+        """Return (creating) the background journal-sync loop the UI starts and polls.
+
+        The page must not run the slices itself: it is served by the process that draws the
+        window, so a slice froze the GUI for its whole S3 round-trip (see ``core/journal_job.py``).
+        """
+        from .journal_job import JournalSyncJob  # noqa: PLC0415 - avoid an import cycle
+
+        if self._journal_job is None:
+            self._journal_job = JournalSyncJob(self)
+        return self._journal_job
 
     def set_sync_client(self, client: Any | None) -> dict[str, Any]:
         """Inject an S3 client (tests/self-test) and re-run the startup lock check."""
@@ -2576,6 +2599,22 @@ class VaultSession:
         }
 
     def sync_journal(
+        self,
+        *,
+        client: Any | None = None,
+        max_ops: int | None = None,
+        progress: Any | None = None,
+    ) -> dict[str, Any]:
+        """Run one journal sync, serialised against every other caller.
+
+        Three threads can ask for a sync at once in the desktop app (the GUI, the socket API's
+        handler thread for agents, and the background job), and they share one index connection —
+        so the real work happens under a lock while the slice counters stay outside it.
+        """
+        with self._journal_sync_lock:
+            return self._sync_journal_locked(client=client, max_ops=max_ops, progress=progress)
+
+    def _sync_journal_locked(
         self,
         *,
         client: Any | None = None,

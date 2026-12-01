@@ -1055,8 +1055,19 @@ class Service:
 
     # --------------------------------------------------------------- handlers: sync
     def _h_sync_status(self, params: dict, role: str, session_id: str) -> dict:
-        """Return the S3 sync/lock state (no network I/O)."""
-        return {"sync": self.session.sync_manager().status()}
+        """Return the S3 sync/lock state (no network I/O), plus the background job's counters."""
+        state: dict[str, Any] = {"sync": self.session.sync_manager().status()}
+        try:
+            #: Quiet method on purpose: the page polls this every 700 ms while a sync runs, so the
+            #: job's progress rides along here instead of costing an access-log row per poll.
+            state["job"] = (
+                {}
+                if self.session.is_locked
+                else self.session.journal_sync_job().status()
+            )
+        except Exception:  # noqa: BLE001 - status must answer even mid-lock
+            state["job"] = {}
+        return state
 
     def _h_sync_now(self, params: dict, role: str, session_id: str) -> dict:
         """Start the two-way S3 mirror in the background and return immediately.
@@ -1075,6 +1086,20 @@ class Service:
         """Push this client's ops and apply every peer's (the lock-free sync)."""
         max_ops = int(params.get("max_ops") or 0)
         return {"result": self.session.sync_journal(max_ops=max_ops or None)}
+
+    def _h_sync_journal_start(self, params: dict, role: str, session_id: str) -> dict:
+        """Start (or cancel) the background journal sync and return at once.
+
+        The page is served by the process that draws the window, so the UI must never run the
+        slices itself — a slice is one S3 round-trip per op and froze the whole window. The
+        caller polls ``vault.sync_status`` for ``job`` counters. ``vault.sync_journal`` stays
+        synchronous for agents, which run in their own process.
+        """
+        self.session._require_unlocked()
+        job = self.session.journal_sync_job()
+        if params.get("cancel"):
+            return {"job": job.cancel()}
+        return {"job": job.start()}
 
     def _h_publish_snapshot(self, params: dict, role: str, session_id: str) -> dict:
         """Publish this index for a reader that cannot apply the operation log (the phone)."""
@@ -1280,6 +1305,7 @@ class Service:
         "vault.sync_test": (_h_sync_test, _UI_ONLY),
         "vault.sync_now": (_h_sync_now, _UI_ONLY),
         "vault.sync_journal": (_h_sync_journal, _UI_MCP),
+        "vault.sync_journal_start": (_h_sync_journal_start, _UI_ONLY),
         "vault.publish_snapshot": (_h_publish_snapshot, _UI_ONLY),
         "vault.migrate_journal": (_h_migrate_journal, _UI_ONLY),
         "vault.conflicts": (_h_conflicts, _BOTH),

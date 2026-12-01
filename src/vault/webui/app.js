@@ -4901,24 +4901,37 @@
   function doJournalSync() {
     showToast(t("sync.syncing"), "warn");
     pushBusy();
-    var pushed = 0;
-    var applied = 0;
-    // Slices, not one call: the server holds its lock for a whole sync, so a big first push would
-    // freeze the desktop app that serves this page. 30 per call keeps every wait short.
-    function step(limit) {
-      return call("vault.sync_journal", { max_ops: limit }).then(function (result) {
-        var data = (result && result.result) || {};
-        pushed += data.pushed || 0;
-        applied += data.applied || 0;
-        if (data.more) { return step(limit); }
-        return data;
+    // The app runs the slices on a worker thread, so this call returns at once and the loop
+    // below only reads counters: driving the slices from the page froze the whole window for
+    // every S3 round-trip (the page is served by the process that draws it).
+    var SLICE_POLL_MS = 700;
+    var MAX_WAIT_MS = 30 * 60 * 1000;
+    function jobState() {
+      return call("vault.sync_status", {}).then(function (status) {
+        return (status && status.job) || {};
       });
     }
-    step(30).then(function (data) {
+    function waitForJob(deadline) {
+      return jobState().then(function (job) {
+        if (job.running && Date.now() < deadline) {
+          return new Promise(function (resolve) {
+            window.setTimeout(resolve, SLICE_POLL_MS);
+          }).then(function () { return waitForJob(deadline); });
+        }
+        return job;
+      });
+    }
+    call("vault.sync_journal_start", {}).then(function () {
+      return waitForJob(Date.now() + MAX_WAIT_MS);
+    }).then(function (job) {
+      if (job.error) {
+        // The reason itself is in the app log (gui.log); the page only knows it failed.
+        throw new ApiError("ERROR", 0, { reason: job.error });
+      }
       showToast(t("notification.sync_journal_done", {
-        pushed: pushed, applied: applied || (data.applied || 0)
+        pushed: job.pushed || 0, applied: job.applied || 0
       }), "ok");
-      if (data.conflicts) { showToast(t("sync.conflicts", { count: data.conflicts }), "warn"); }
+      if (job.conflicts) { showToast(t("sync.conflicts", { count: job.conflicts }), "warn"); }
       loadIndex();
     }).catch(function (err) {
       showToast(errorText(err) || t("web.sync_failed"), "error");
