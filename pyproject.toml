@@ -19,7 +19,7 @@ classifiers = [
   "Topic :: Security :: Cryptography",
 ]
 dependencies = [
-  "PySide6>=6.10,<7",
+  "PySide6>=6.11.2,<6.12",
   "cryptography>=44",
   "argon2-cffi>=23",
   "markdown-it-py>=3",

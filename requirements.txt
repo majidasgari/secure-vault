@@ -1,4 +1,6 @@
-PySide6>=6.10,<7
+# Exact pin: the portable build must match the Qt the tests and docs/WINDOWS.md verified
+# (6.11.2). 6.12.0 went into the Nov-30 build and it is the version the GUI has been crashing on.
+PySide6==6.11.2
 cryptography>=44
 argon2-cffi>=23
 markdown-it-py>=3
