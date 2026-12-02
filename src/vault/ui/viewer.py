@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 
 from ..core import credentials, totp
 from . import i18n, notifications, theme
+from .password_dialog import prompt_password
 
 #: Families tried for the code/secret text (the app font has no tabular digits).
 _MONOSPACE = ("ui-monospace", "DejaVu Sans Mono", "Consolas", "monospace")
@@ -221,6 +222,40 @@ def split_notes(text: str) -> tuple[str, str]:
     return str(text or ""), ""
 
 
+#: Widest run of characters a wrapped value may keep together (a password is one "word" to Qt).
+_WRAP_AT = 16
+
+
+def break_long(value: str, width: int = _WRAP_AT) -> str:
+    """Return ``value`` with zero-width break points so a long unbroken token wraps in a QLabel.
+
+    Qt's word wrap only breaks at word boundaries, so a 40-character password wider than its row
+    was painted cut off at the edge — the tail looked deleted, which is exactly what a delimiter
+    bug looks like. The break points are invisible and never reach the clipboard or the body: the
+    copy button and the row's ``rawValue`` keep the untouched string.
+    """
+    text = str(value or "")
+    if len(text) <= width:
+        return text
+    return "\u200b".join(text[index:index + width] for index in range(0, len(text), width))
+
+
+def unwrap(value: str) -> str:
+    """Return ``value`` without the zero-width break points :func:`break_long` inserts."""
+    return str(value or "").replace("\u200b", "")
+
+
+#: The character a secret is painted with before it is revealed.
+_MASK_CHAR = "\u2022"
+#: Widest run of mask characters one row draws (a 60-character secret is not a longer row).
+_MASK_MAX = 12
+
+
+def _mask(value: str) -> str:
+    """Return the dots a secret row shows while it is hidden."""
+    return _MASK_CHAR * min(len(str(value or "")), _MASK_MAX)
+
+
 class SecretViewer(QDialog):
     """Native plain-text viewer and editor for a single secret file."""
 
@@ -378,8 +413,11 @@ class SecretViewer(QDialog):
             shown = QLabel(value_row)
             shown.setTextInteractionFlags(Qt.TextSelectableByMouse)
             shown.setLayoutDirection(Qt.LeftToRight)
+            #: A password is literal text, never markup: `AutoText` would turn `<b>x</b>` into
+            #: bold "x" and print a value nobody typed.
+            shown.setTextFormat(Qt.TextFormat.PlainText)
             shown.setProperty("rawValue", value)
-            shown.setText("•" * min(len(value), 12) if secret else value)
+            shown.setText(_mask(value) if secret else break_long(value))
             shown.setWordWrap(True)
             value_layout.addWidget(shown, 1)
             self._field_values.append((shown, value, secret))
@@ -389,10 +427,7 @@ class SecretViewer(QDialog):
                 reveal.setCheckable(True)
                 reveal.setToolTip(i18n.tr("viewer.reveal"))
                 reveal.toggled.connect(
-                    lambda checked, label=shown: label.setText(
-                        label.property("rawValue") if checked
-                        else "•" * min(len(str(label.property("rawValue") or "")), 12)
-                    )
+                    lambda checked, label=shown: self._toggle_reveal(label, checked)
                 )
                 value_layout.addWidget(reveal)
                 self._reveal_buttons.append((reveal, shown, value))
@@ -401,6 +436,15 @@ class SecretViewer(QDialog):
             copy.setToolTip(i18n.tr("viewer.copy_field"))
             copy.clicked.connect(lambda _=False, raw=value: self._copy_field_value(raw, key))
             value_layout.addWidget(copy)
+            if key == "viewer.password":
+                #: «ساخت رمز تازه»: a new random password written into the body (save keeps it).
+                make = QPushButton("🎲", value_row)
+                make.setFixedWidth(30)
+                make.setToolTip(i18n.tr("viewer.generate_password"))
+                make.clicked.connect(
+                    lambda _=False, label=shown: self.generate_password_field(label)
+                )
+                value_layout.addWidget(make)
             edit = QPushButton("✎", value_row)
             edit.setFixedWidth(30)
             edit.setToolTip(i18n.tr("viewer.edit_field"))
@@ -561,6 +605,42 @@ class SecretViewer(QDialog):
             result += "\n"
         return result
 
+    def _toggle_reveal(self, label: QLabel, shown: bool) -> None:
+        """Switch one row between its dots and its real value."""
+        raw = str(label.property("rawValue") or "")
+        label.setText(break_long(raw) if shown else _mask(raw))
+
+    def _apply_field(
+        self,
+        label: QLabel,
+        labels: tuple[str, ...],
+        key: str,
+        new: str,
+        *,
+        secret: bool = False,
+    ) -> bool:
+        """Write ``new`` into the body and the row (shared by editing and generating)."""
+        self.edit.setPlainText(self._with_field(self.edit.toPlainText(), labels, new))
+        label.setProperty("rawValue", new)
+        revealed = any(
+            button.isChecked() for button, shown, _raw in self._reveal_buttons if shown is label
+        )
+        label.setText(break_long(new) if (not secret or revealed) else _mask(new))
+        if self.card_preview is not None:
+            field = {
+                "viewer.card_bank": "bank",
+                "viewer.card_holder": "holder",
+                "viewer.card_expiry": "expiry",
+                "viewer.card_cvv2": "cvv2",
+                "viewer.card_pin2": "pin2",
+                "viewer.card_account": "account",
+                "viewer.card_sheba": "sheba",
+            }.get(key)
+            if field:
+                self.card_preview.card[field] = new
+                self.card_preview.refresh()
+        return True
+
     def edit_field(
         self,
         label: QLabel,
@@ -583,26 +663,26 @@ class SecretViewer(QDialog):
         new = str(value or "").strip()
         if new == current:
             return True
-        self.edit.setPlainText(self._with_field(self.edit.toPlainText(), labels, new))
-        label.setProperty("rawValue", new)
-        revealed = any(
-            button.isChecked() for button, shown, _raw in self._reveal_buttons if shown is label
+        return self._apply_field(label, labels, key, new, secret=secret)
+
+    def generate_password_field(self, label: QLabel) -> bool:
+        """Replace the entry's password with a new random one (the user still has to save)."""
+        new = prompt_password(self)
+        if not new:
+            return False
+        applied = self._apply_field(
+            label, credentials.PASSWORD_LABELS, "viewer.password", new, secret=True
         )
-        label.setText(new if (not secret or revealed) else "•" * min(len(new), 12))
-        if self.card_preview is not None:
-            field = {
-                "viewer.card_bank": "bank",
-                "viewer.card_holder": "holder",
-                "viewer.card_expiry": "expiry",
-                "viewer.card_cvv2": "cvv2",
-                "viewer.card_pin2": "pin2",
-                "viewer.card_account": "account",
-                "viewer.card_sheba": "sheba",
-            }.get(key)
-            if field:
-                self.card_preview.card[field] = new
-                self.card_preview.refresh()
-        return True
+        #: Show what was generated: a fresh secret nobody can read is a secret nobody can use.
+        for button, shown, _raw in self._reveal_buttons:
+            if shown is label:
+                button.setChecked(True)
+        notifications.notify(
+            i18n.tr("notification.generated"),
+            i18n.tr("viewer.generated_password", path=self.path),
+            tray=self._tray,
+        )
+        return applied
 
     def change_otp(self) -> bool:
         """Replace the body's OTP value with a new one."""

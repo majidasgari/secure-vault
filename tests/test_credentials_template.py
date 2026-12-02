@@ -42,5 +42,58 @@ class CredentialTemplateTest(unittest.TestCase):
         self.assertEqual(credential_path("a/b"), "/رمزها/عمومی/a-b.md")
 
 
+class CredentialFieldDelimiterTest(unittest.TestCase):
+    """A ``|`` is a field separator only in the meta line, never inside a value.
+
+    A KeePass-generated password routinely contains a bar (``a|b|c``). Splitting every line on
+    ``|`` cut such a password at the first bar, so the viewer showed a shorter secret that looked
+    truncated — copying it handed out the wrong value too.
+    """
+
+    BODY = (
+        "# نمونه\n\n"
+        "سایت: example.com | دسته: ایمیل\n\n"
+        "نام کاربری: me@example.com\n"
+        "گذرواژه: alp|ha|bravo\n"
+        "آدرس: https://example.com/a|b\n"
+    )
+
+    def test_a_value_with_a_bar_is_not_truncated(self) -> None:
+        from vault.core.credentials import parse_body
+
+        parsed = parse_body(self.BODY)
+        self.assertEqual(parsed["password"], "alp|ha|bravo")
+        self.assertEqual(parsed["url"], "https://example.com/a|b")
+        self.assertTrue(parsed["has_password"])
+
+    def test_the_meta_line_still_splits_into_two_fields(self) -> None:
+        from vault.core.credentials import parse_body
+
+        parsed = parse_body(self.BODY)
+        self.assertEqual(parsed["site"], "example.com")
+        self.assertEqual(parsed["category"], "ایمیل")
+
+    def test_a_second_field_on_a_value_line_still_splits(self) -> None:
+        from vault.core.credentials import parse_body
+
+        parsed = parse_body("گذرواژه: p@ss | نام کاربری: u\n")
+        self.assertEqual(parsed["password"], "p@ss")
+        self.assertEqual(parsed["username"], "u")
+
+    def test_colons_and_bars_survive_a_write_and_a_read(self) -> None:
+        from vault.core.credentials import build_body, parse_body
+
+        value = "a:b|c:d|e"
+        parsed = parse_body(build_body(site="s", password=value))
+        self.assertEqual(parsed["password"], value)
+
+    def test_split_fields_only_breaks_before_a_known_label(self) -> None:
+        from vault.core.credentials import split_fields
+
+        self.assertEqual(split_fields("گذرواژه: a|b"), ["گذرواژه: a|b"])
+        self.assertEqual(len(split_fields("سایت: x | دسته: y")), 2)
+        self.assertEqual(len(split_fields("x | توضیح دلخواه: y")), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -880,6 +880,77 @@ class CardDialogTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 is not installed")
+class PasswordGeneratorUiTest(unittest.TestCase):
+    """«ساخت رمز» in the new-credential form, and the generator's own dialog."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from vault.ui import i18n
+
+        cls.app = QApplication.instance() or QApplication(["sv-password-ui"])
+        i18n.set_language("fa")
+
+    def test_the_generator_honours_the_chosen_length_and_classes(self) -> None:
+        from vault.ui import password_dialog
+
+        dialog = password_dialog.PasswordDialog(None)
+        try:
+            dialog.length_box.setValue(12)
+            value = dialog.password()
+            self.assertEqual(len(value), 12)
+            dialog.upper_box.setChecked(False)
+            self.assertEqual(len(dialog.password()), 12)
+            self.assertNotEqual(dialog.password(), value)
+        finally:
+            dialog.close()
+
+    def test_no_character_class_blocks_the_use_button(self) -> None:
+        from PySide6.QtWidgets import QDialogButtonBox
+
+        from vault.ui import password_dialog
+
+        dialog = password_dialog.PasswordDialog(None)
+        try:
+            for box in (dialog.lower_box, dialog.upper_box, dialog.digits_box, dialog.symbols_box):
+                box.setChecked(False)
+            self.assertEqual(dialog.password(), "")
+            self.assertFalse(
+                dialog.buttons.button(QDialogButtonBox.StandardButton.Ok).isEnabled()
+            )
+            self.assertTrue(dialog.hint.text())
+        finally:
+            dialog.close()
+
+    def test_the_credential_form_fills_the_password_field(self) -> None:
+        from unittest.mock import patch
+
+        from PySide6.QtWidgets import QLineEdit
+
+        from vault.ui import credential_dialog
+
+        dialog = credential_dialog.CredentialDialog(None)
+        try:
+            self.assertTrue(dialog.generate_password_button.isVisibleTo(dialog))
+            with patch(
+                "vault.ui.credential_dialog.prompt_password", return_value="Gen3rated!Pass"
+            ):
+                dialog.generate_password_button.click()
+            self.assertEqual(dialog.values()["password"], "Gen3rated!Pass")
+            #: The field stays masked until the eye is pressed.
+            self.assertEqual(
+                dialog.edits["password"].echoMode(), QLineEdit.EchoMode.Password
+            )
+            dialog.reveal_password_button.setChecked(True)
+            self.assertEqual(
+                dialog.edits["password"].echoMode(), QLineEdit.EchoMode.Normal
+            )
+        finally:
+            dialog.close()
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 is not installed")
 class CredentialViewTest(unittest.TestCase):
     """The native viewer reads a credential as a form, and a card as a card."""
 
@@ -931,6 +1002,63 @@ class CredentialViewTest(unittest.TestCase):
             button.setChecked(False)
             self.assertNotEqual(label.text(), "demo-pass")
         finally:
+            dialog.close()
+
+    def test_a_long_password_is_shown_in_full(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from vault.ui import viewer
+
+        secret = "Xk9#mQ2$vL7@pR4!wZ8&nB3*cF6^hJ1_D" * 2
+        body = "# e\n\nسایت: example.com\nنام کاربری: me\nگذرواژه: " + secret + "\n"
+        dialog = viewer.SecretViewer(None, "/رمزها/x.md", body)
+        try:
+            dialog.resize(640, 420)
+            dialog.show()
+            QApplication.processEvents()
+            button, label, value = dialog._reveal_buttons[0]
+            button.setChecked(True)
+            QApplication.processEvents()
+            self.assertEqual(value, secret)
+            self.assertEqual(label.property("rawValue"), secret)
+            #: Break points are invisible: the visible text is the whole value.
+            self.assertEqual(viewer.unwrap(label.text()), secret)
+            #: And the row grew downwards instead of being cut off at the edge.
+            self.assertGreater(label.height(), dialog.fontMetrics().height())
+        finally:
+            dialog.close()
+
+    def test_a_password_with_a_bar_is_not_cut(self) -> None:
+        from vault.ui import viewer
+
+        body = "# e\n\nنام کاربری: u\nگذرواژه: alp|ha|bravo\n"
+        dialog = viewer.SecretViewer(None, "/رمزها/x.md", body)
+        try:
+            self.assertEqual(dialog.password, "alp|ha|bravo")
+            _button, label, value = dialog._reveal_buttons[0]
+            self.assertEqual(value, "alp|ha|bravo")
+            self.assertEqual(label.property("rawValue"), "alp|ha|bravo")
+        finally:
+            dialog.close()
+
+    def test_the_viewer_can_generate_a_new_password(self) -> None:
+        from unittest.mock import patch
+
+        from vault.ui import viewer
+
+        dialog = viewer.SecretViewer(None, "/رمزها/گیت‌هاب/github.com.md", self.BODY)
+        try:
+            label = [shown for shown, _value, secret in dialog._field_values if secret][0]
+            with patch(
+                "vault.ui.viewer.prompt_password", return_value="Fresh|Secret#42"
+            ):
+                self.assertTrue(dialog.generate_password_field(label))
+            self.assertEqual(label.property("rawValue"), "Fresh|Secret#42")
+            self.assertEqual(dialog.password, "Fresh|Secret#42")
+            self.assertIn("گذرواژه: Fresh|Secret#42", dialog.edit.toPlainText())
+            self.assertNotIn("demo-pass", dialog.edit.toPlainText())
+        finally:
+            dialog._dirty = False
             dialog.close()
 
     def test_a_card_gets_a_card_preview(self) -> None:

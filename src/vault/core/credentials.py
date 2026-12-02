@@ -71,6 +71,26 @@ CARD_LABEL_ALIASES = {
 #: The category a card created in the desktop app lands in (the treasure's own card folder).
 CARD_CATEGORY = "بانک و پرداخت"
 
+#: Every label :func:`parse_body` knows, lowercased. A ``|`` inside a body line only starts
+#: another field when the text after it is one of these: the meta line (``سایت: X | دسته: Y``) is
+#: the only line that legitimately carries two fields, and a *value* may contain a bar — a
+#: KeePass-generated password routinely does (``a|b|c``), and splitting the line blindly cut
+#: those passwords at the first bar.
+FIELD_LABELS = frozenset(
+    label.strip().lower()
+    for labels in (
+        SITE_LABELS,
+        CATEGORY_LABELS,
+        USERNAME_LABELS,
+        PASSWORD_LABELS,
+        URL_LABELS,
+        OTP_LABELS,
+        tuple(label for _field, label in CARD_FIELDS),
+        *(aliases for aliases in CARD_LABEL_ALIASES.values()),
+    )
+    for label in labels
+)
+
 #: A line starting with one of these ends the ``label: value`` region.
 SECTION_MARKERS = ("##",)
 
@@ -391,6 +411,40 @@ def credential_path(site: str, category: str = "") -> str:
     return f"/{CREDENTIAL_ROOT}/{folder.replace('/', '-')}/{name.replace('/', '-')}.md"
 
 
+def _known_label(text: str) -> bool:
+    """Return True when ``text`` looks like one of the labels :func:`parse_body` reads.
+
+    The body writes a parenthetical hint on some labels (``کد یکبارمصرف (otp):``), so the
+    trailing bracket is ignored when deciding whether a ``|`` starts a new field.
+    """
+    key = text.strip().lower()
+    if key in FIELD_LABELS:
+        return True
+    return re.sub(r"\s*\([^)]*\)\s*$", "", key).strip() in FIELD_LABELS
+
+
+def split_fields(line: str) -> list[str]:
+    """Split one body line into its ``label: value`` segments.
+
+    A ``|`` is a separator **only** when what follows it is another known label
+    (``سایت: X | دسته: Y``). Any other bar belongs to the value: without that rule a password
+    such as ``a|b|c`` was read as ``a`` and the dialog showed a three-character secret that was
+    half missing.
+    """
+    parts: list[str] = []
+    start = 0
+    for match in re.finditer(r"\|", line):
+        tail = line[match.end():]
+        if ":" not in tail:
+            continue
+        if not _known_label(tail.split(":", 1)[0]):
+            continue
+        parts.append(line[start:match.start()])
+        start = match.end()
+    parts.append(line[start:])
+    return parts
+
+
 def parse_body(text: str, *, fallback_title: str = "", fallback_site: str = "") -> dict[str, Any]:
     """Parse one credential body into its fields.
 
@@ -419,7 +473,7 @@ def parse_body(text: str, *, fallback_title: str = "", fallback_site: str = "") 
                 heading_seen = True
                 title = _clean(line.lstrip("#").strip()) or title
             continue
-        for segment in line.split("|"):
+        for segment in split_fields(line):
             if ":" not in segment:
                 continue
             key, value = segment.split(":", 1)
@@ -818,6 +872,7 @@ __all__ = [
     "CREDENTIAL_ROOT",
     "CredentialEntry",
     "CredentialIndex",
+    "FIELD_LABELS",
     "build_card_body",
     "card_from_text",
     "digits_only",
@@ -830,5 +885,6 @@ __all__ = [
     "quiet_scan",
     "safe_name",
     "set_field",
+    "split_fields",
     "storable",
 ]
