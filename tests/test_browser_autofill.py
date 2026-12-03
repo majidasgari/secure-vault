@@ -991,5 +991,80 @@ class WriterDriftTest(unittest.TestCase):
         self.assertTrue(parsed["has_otp"])
 
 
+class BridgeOnlyTest(unittest.TestCase):
+    """The shell's listener carries the add-on's contract and nothing else."""
+
+    def test_bridge_only_serves_the_addon_only(self) -> None:
+        """No page and no web token; the add-on's claim, status and match still answer."""
+        session = tmp_vault()
+        session.set_semantic_provider(semantics.StubProvider())
+        path = seed(session, "/رمزها/برنامه‌نویسی/github.com/GitHub.md", GITHUB_BODY)
+        server = WebServer(
+            Service(session),
+            host="127.0.0.1",
+            port=0,
+            runtime_dir=session._runtime,
+            bridge_only=True,
+        )
+        server.start()
+
+        def call(
+            method: str,
+            target: str,
+            body: dict | None = None,
+            token: str | None = None,
+            headers: dict[str, str] | None = None,
+        ) -> tuple[int, dict]:
+            """One request against the bridge-only listener."""
+            connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5.0)
+            send = dict(headers or {})
+            if token:
+                send["X-Vault-Token"] = token
+            try:
+                connection.request(
+                    method,
+                    target,
+                    body=json.dumps(body).encode("utf-8") if body is not None else None,
+                    headers=send,
+                )
+                response = connection.getresponse()
+                return response.status, json.loads(response.read().decode("utf-8") or "{}")
+            finally:
+                connection.close()
+
+        try:
+            # Discovery: the add-on recognises a vault listener by this public catalogue.
+            status, payload = call("GET", "/api/i18n?lang=fa")
+            self.assertEqual(status, 200)
+            self.assertIn("app.title", payload)
+
+            status, payload = call(
+                "POST", "/api/session/claim", {"scope": "browser"}, headers={"X-Vault-Claim": "1"}
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(payload["scope"], "browser")
+            token = payload["token"]
+
+            # No web UI exists here, so there is no web token to hand out.
+            status, _ = call("POST", "/api/session/claim", {}, headers={"X-Vault-Claim": "1"})
+            self.assertEqual(status, 403)
+
+            self.assertEqual(call("GET", "/")[0], 404)
+            self.assertEqual(call("GET", "/api/session", token=token)[0], 404)
+
+            status, payload = call("GET", "/api/autofill/status", token=token)
+            self.assertEqual(status, 200)
+            self.assertTrue(payload["result"]["enabled"])
+            status, payload = call("POST", "/api/autofill/match", {"host": "github.com"}, token=token)
+            self.assertEqual(status, 200)
+            self.assertEqual(payload["result"]["candidates"][0]["path"], path)
+
+            self.assertFalse((session._runtime / "web.token").exists())
+            self.assertTrue((session._runtime / "browser.token").exists())
+        finally:
+            server.stop()
+            session.close()
+
+
 if __name__ == "__main__":
     unittest.main()

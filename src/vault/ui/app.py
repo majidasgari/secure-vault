@@ -283,6 +283,8 @@ class VaultApplication(QObject):
         #: Throttle for agent-access notifications: (source, kind, path) -> last ts.
         self._agent_notified: dict[tuple[str, str, str], int] = {}
         self.web: WebServer | None = None
+        #: The add-on's loopback listener in shell mode (no page, no web token).
+        self.bridge: WebServer | None = None
         self.web_conflict = False
         self.activity = ActivityFeed()
         self.hub = DataHub()
@@ -473,10 +475,14 @@ class VaultApplication(QObject):
             session.on_activity = self._on_activity
             self._start_server()
             # The standalone web UI existed for a browser tab. The desktop app now embeds the
-            # same page in-process, so there is no listener, no token and no second UI to keep
-            # in sync; only the classic widget window still offers it (--classic).
+            # same page in-process, so there is no web listener, no web token and no second UI
+            # to keep in sync; only the classic widget window still offers it (--classic).
+            # The browser *add-on* still needs a listener, though: a web extension can reach
+            # nothing but HTTP, so the shell starts the bridge-only one.
             if self.ui_mode == "classic":
                 self._start_web()
+            else:
+                self._start_browser_bridge()
         self._build_tray()
         self._build_main_window()
         self._sync_editor_web()
@@ -2642,6 +2648,28 @@ class VaultApplication(QObject):
             settings.update(raw)
         return settings
 
+    def _start_browser_bridge(self) -> None:
+        """Serve the browser add-on's loopback listener (the shell itself opens no port).
+
+        Only the autofill contract and the browser claim live here — no page, no web token. The
+        ports walk the range the add-on probes, so it finds the bridge without configuration;
+        the last resort is no bridge at all, which the add-on reports as "vault not running".
+        """
+        if self.service is None or self.bridge is not None:
+            return
+        for port in range(8788, 8799):  # the add-on's probe range
+            try:
+                server = WebServer(
+                    self.service, port=port, runtime_dir=runtime_dir(), bridge_only=True
+                )
+                server.start()
+            except OSError:
+                continue
+            self.bridge = server
+            LOG.info("browser bridge listening on port %s", server.port)
+            return
+        LOG.warning("browser bridge: every port in 8788-8798 is taken")
+
     def _start_web(self) -> None:
         """Start the web UI in-process on the same session (SPEC/09 §A.1).
 
@@ -3079,6 +3107,12 @@ class VaultApplication(QObject):
             except Exception:  # noqa: BLE001
                 pass
             self.web = None
+        if self.bridge is not None:
+            try:
+                self.bridge.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self.bridge = None
         if self.tray is not None:
             self.tray.hide()
         if self.unlock_screen is not None:

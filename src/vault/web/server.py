@@ -46,6 +46,20 @@ FONT_ROUTE = f"/api/fonts/{FONT_FILENAME}"
 WE_ORIGIN_PREFIXES = ("moz-extension://", "chrome-extension://", "safari-web-extension://")
 
 
+def _bridge_route(method: str, path: str) -> bool:
+    """Return True for the only routes a bridge-only server carries: the add-on's.
+
+    ``/api/i18n`` is public everywhere and is how the add-on recognises a vault listener on a
+    port it is probing, so it stays; ``claim`` is answered only for the ``browser`` scope (the
+    handler refuses the others). Nothing else exists on this listener.
+    """
+    if path.startswith("/api/autofill/"):
+        return True
+    if method in ("GET", "HEAD") and path == "/api/i18n":
+        return True
+    return method == "POST" and path == "/api/session/claim"
+
+
 class _ThreadingHTTPServer(ThreadingHTTPServer):
     """Threading HTTP server carrying a back-reference to the :class:`WebServer`."""
 
@@ -116,6 +130,11 @@ class _Handler(BaseHTTPRequestHandler):
         path = parsed.path
         query = parse_qs(parsed.query)
         try:
+            web = self.server.web
+            if web.bridge_only and not _bridge_route(method, path):
+                # A bridge-only server carries the add-on and nothing else: no page, no /api/*.
+                self._send_json(404, {"error": {"code": "NOT_FOUND", "message": "not_found"}})
+                return
             if method in ("GET", "HEAD") and path in ("/", "/index.html"):
                 token = (query.get("token") or [None])[0]
                 if token:
@@ -142,12 +161,29 @@ class _Handler(BaseHTTPRequestHandler):
                 # Loopback-only convenience: a browser on this machine gets the token instead of
                 # asking the user to copy it out of runtime_dir()/web.token. A body of
                 # {"scope": "browser"} asks for the narrow browser-autofill token instead.
+                payload = self._read_json()
+                if web.bridge_only and (
+                    str(payload.get("scope") or "").strip().lower() != "browser"
+                ):
+                    # The add-on's scope is the only token this server has to give.
+                    self._send_json(
+                        403,
+                        {
+                            "ok": False,
+                            "error": {
+                                "code": "FORBIDDEN",
+                                "message": "claim_denied",
+                                "details": {"reason": "browser_scope_only"},
+                            },
+                        },
+                    )
+                    return
                 self._send(
                     self.server.web.api.claim(
                         self.headers,
                         self.client_address[0],
                         self.server.web.port,
-                        self._read_json(),
+                        payload,
                     )
                 )
                 return
@@ -497,10 +533,18 @@ class WebServer:
         assets_dir: Path | str | None = None,
         throttle: LoginThrottle | None = None,
         keepalive: float = 10.0,
+        bridge_only: bool = False,
     ) -> None:
-        """Create the server; nothing is bound until :meth:`start`."""
+        """Create the server; nothing is bound until :meth:`start`.
+
+        ``bridge_only`` starts the listener the browser add-on needs without the web UI: no
+        token file, no page, no ``/api/*`` — only ``/api/autofill/*`` and the browser claim.
+        The desktop shell hosts the page in-process and still needs this, because a web
+        extension can reach nothing but loopback HTTP.
+        """
         self.service = service
         self.host = host
+        self.bridge_only = bool(bridge_only)
         self.port = int(port)
         self.auth = TokenAuth(runtime_dir=runtime_dir, token=token)
         self.events = EventBus()
@@ -564,22 +608,25 @@ class WebServer:
         target.on_activity = _relay
 
     def start(self) -> None:
-        """Write the token files, bind ``host:port`` and serve in a background thread."""
+        """Bind ``host:port``, serve in a background thread, and start the bridge."""
         self.attach_activity()
         self._httpd = _ThreadingHTTPServer((self.host, self.port), _Handler)
         self._httpd.web = self
         self.port = int(self._httpd.server_address[1])
-        self.auth.write_token_file(extra={"port": self.port})
+        if not self.bridge_only:
+            self.auth.write_token_file(extra={"port": self.port})
         self.browser.start()
         self._thread = threading.Thread(
             target=self._httpd.serve_forever, name="vault-web", daemon=True
         )
         self._thread.start()
         self._stopping.clear()
-        self._autolock_thread = threading.Thread(
-            target=self._autolock_loop, name="vault-web-autolock", daemon=True
-        )
-        self._autolock_thread.start()
+        if not self.bridge_only:
+            # The shell keeps the only page and its own idle timer; a second one is noise.
+            self._autolock_thread = threading.Thread(
+                target=self._autolock_loop, name="vault-web-autolock", daemon=True
+            )
+            self._autolock_thread.start()
 
     def stop(self) -> None:
         """Stop serving, close the listener and remove the token file."""
@@ -594,7 +641,8 @@ class WebServer:
         if self._thread is not None:
             self._thread.join(timeout=5.0)
             self._thread = None
-        self.auth.remove_token_file()
+        if not self.bridge_only:
+            self.auth.remove_token_file()
         self.browser.stop()
 
     def _autolock_loop(self) -> None:
