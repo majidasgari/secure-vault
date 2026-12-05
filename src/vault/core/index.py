@@ -18,7 +18,7 @@ from ..errors import AlreadyExists, BadRequest, NotFound
 from ..util import atomic_write_bytes, normalize_logical_path, now_ms
 from .security import LEVELS
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_meta(key TEXT PRIMARY KEY, value TEXT);
@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS files(
   created INTEGER NOT NULL,
   source TEXT NOT NULL DEFAULT 'ui',
   emoji TEXT,
+  icon TEXT,
   rev INTEGER NOT NULL DEFAULT 0,
   last_writer TEXT
 );
@@ -165,6 +166,9 @@ class Index:
         if "emoji" not in columns:
             # An emoji label on a path (SPEC/01 §6). NULL = no label.
             self._conn.execute("ALTER TABLE files ADD COLUMN emoji TEXT")
+        if "icon" not in columns:
+            # A favicon label on a path (public image data URI; precedence over the emoji).
+            self._conn.execute("ALTER TABLE files ADD COLUMN icon TEXT")
         if "rev" not in columns:
             # Per-path revision, bumped by every op that lands on it (core/journal.py).
             self._conn.execute("ALTER TABLE files ADD COLUMN rev INTEGER NOT NULL DEFAULT 0")
@@ -527,6 +531,28 @@ class Index:
             "SELECT logical_path, emoji FROM files WHERE emoji IS NOT NULL AND emoji != ''"
         )
         return {str(r["logical_path"]): str(r["emoji"]) for r in cur.fetchall()}
+
+    # ---------------------------------------------------------------------- icon
+    def set_icon(self, logical_path: str, icon: str | None) -> None:
+        """Set (or clear, with ``None``) the favicon label of an existing row.
+
+        The icon is public image data (a ``data:image/…`` URI) in the same plaintext metadata
+        row as the emoji; it is synced and visible while locked, like the name it labels.
+        """
+        path = self._norm(logical_path)
+        self.require_file(path)
+        self._conn.execute(
+            "UPDATE files SET icon=? WHERE logical_path=? COLLATE NOCASE",
+            (icon, path),
+        )
+        self._conn.commit()
+
+    def icon_map(self) -> dict[str, str]:
+        """Return ``{logical_path: icon}`` for every row that has a favicon (tests/exports)."""
+        cur = self._conn.execute(
+            "SELECT logical_path, icon FROM files WHERE icon IS NOT NULL AND icon != ''"
+        )
+        return {str(r["logical_path"]): str(r["icon"]) for r in cur.fetchall()}
 
     # ------------------------------------------------------------------ learning
     def learning_get(self, file_id: int) -> dict[str, Any] | None:

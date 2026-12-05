@@ -13,8 +13,8 @@ display. What it proves, in order:
 * a POST round-trips into the vault (``list_folder``, ``write_file``) and a GET is served by the
   scheme handler (``/api/index``);
 * a note opened by the controller renders in the page (``#/note/<path>``);
-* ``secret``/``secretfile`` are refused to the page (``native_only``) and open in the native
-  viewer instead;
+* ``secret``/``secretfile`` are refused to the main page (``native_only``) and open in the
+  shell's separate viewer page instead, which is hidden and cleared on lock;
 * the page's lock button locks the process, hides the window and shows the unlock screen.
 """
 
@@ -40,7 +40,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from vault.core.session import VaultSession  # noqa: E402
 from vault.shell import register_scheme  # noqa: E402
-from vault.ui import viewer  # noqa: E402
 from vault.ui.app import VaultApplication  # noqa: E402
 
 PASSWORD = "shell-probe-password"
@@ -627,11 +626,19 @@ def main() -> int:
         window.open_page("/notes/hello.md")
         later(1600, lambda: js(
             "JSON.stringify({title:(document.getElementById('note-title')||{}).textContent,"
-            "body:(document.getElementById('note-body')||{}).textContent.slice(0,120)})",
+            "body:(document.getElementById('note-body')||{}).textContent.slice(0,120),"
+            "wrap:getComputedStyle(document.getElementById('note-crumbs')).flexWrap,"
+            "root:(document.querySelector('#note-crumbs .crumb')||{}).textContent,"
+            "menu:(document.getElementById('btn-note-menu')||{}).getBoundingClientRect().width})",
             lambda raw: (
                 check("page_renders_note", "alpha world" in (raw or "")),
                 check("page_note_title", "Hello" in json.loads(raw)["title"]),
                 check("note_shows_its_emoji", "📝" in json.loads(raw)["title"]),
+                #: The note path wraps instead of hiding its start, and the actions menu stays
+                #: in the head beside it (the sideways scroller used to push it out of view).
+                check("note_breadcrumb_wraps", json.loads(raw)["wrap"], "wrap"),
+                check("note_breadcrumb_has_root", json.loads(raw)["root"], "ریشه"),
+                check("note_menu_visible", json.loads(raw)["menu"] > 0),
                 file_note(),
             ),
         ))
@@ -685,17 +692,35 @@ def main() -> int:
         )
 
     def after_save_back() -> None:
+        #: «ذخیره و بازگشت» lands on the folder the file lives in, not on the note itself.
         js(
             "JSON.stringify({view:window.vaultShellApp.viewName(),"
             "editing:document.getElementById('view-note').classList.contains('editing'),"
-            "body:document.getElementById('note-body').innerText})",
+            "editor:!document.getElementById('view-edit').hidden,"
+            "folder:!document.getElementById('view-folder').hidden,"
+            "files:document.getElementById('notes-list').textContent.indexOf('hello')>=0})",
             lambda raw: (
-                check("editor_save_back_returns", json.loads(raw)["view"], "note"),
+                check("editor_save_back_returns", json.loads(raw)["view"], "folder"),
                 check("editor_leave_closes", not json.loads(raw)["editing"]),
-                check("editor_save_back_wrote", "و بازگشت" in json.loads(raw)["body"]),
-                visual_default(),
+                check("editor_pane_closed", not json.loads(raw)["editor"]),
+                check("editor_save_back_shows_the_folder", json.loads(raw)["folder"]),
+                check("editor_save_back_lists_its_files", json.loads(raw)["files"]),
+                window.open_page("/notes/long.md"),
+                later(1200, reopened_after_save),
             ),
         )
+
+    def reopened_after_save() -> None:
+        #: The write landed: reopening the note (the editor was editing long.md) shows the text.
+        saved = session.read_file("notes/long.md").decode("utf-8")
+        js("JSON.stringify({view:window.vaultShellApp.viewName(),"
+           "body:document.getElementById('note-body').innerText})",
+           lambda raw: (
+               check("editor_save_back_wrote_file", "و بازگشت" in saved),
+               check("editor_save_back_reopened", json.loads(raw)["view"], "note"),
+               check("editor_save_back_wrote", "و بازگشت" in json.loads(raw)["body"]),
+               visual_default(),
+           ))
 
     def visual_default() -> None:
         #: Choosing the visual editor once makes it the default for the next edit (the shell keeps
@@ -710,11 +735,32 @@ def main() -> int:
             " !document.getElementById('visual-editor').hidden",
             lambda: (
                 check("visual_editor_opens", True),
-                js("document.getElementById('btn-save-back').click()", lambda _: None),
-                later(900, lambda: js("document.getElementById('btn-note-edit-top').click()", lambda _: None)),
-                later(2600, visual_again),
+                #: Opening another note while the editor is up must show *that* note: the old
+                #: editor pane is torn down instead of covering the new file with stale text.
+                window.open_page("/notes/outline.md"),
+                later(1400, visual_switches_note),
             ),
             tries=80,
+        )
+
+    def visual_switches_note() -> None:
+        js(
+            "JSON.stringify({view:window.vaultShellApp.viewName(),"
+            "editing:document.getElementById('view-note').classList.contains('editing'),"
+            "editor:!document.getElementById('view-edit').hidden,"
+            "visual:!!document.querySelector('#visual-editor .ProseMirror'),"
+            "title:document.getElementById('note-title').textContent,"
+            "toc:document.querySelectorAll('#toc-list .toc-item').length})",
+            lambda raw: (
+                check("opening_a_file_leaves_the_editor", not json.loads(raw)["editor"]),
+                check("opening_a_file_closes_the_visual_dom", not json.loads(raw)["visual"]),
+                check("opening_a_file_shows_its_own_title", "عنوان" in json.loads(raw)["title"]),
+                #: The contents tree follows the file that is actually open (a stale editor left
+                #: it empty, because it belonged to another document).
+                check("opening_a_file_fills_the_toc", json.loads(raw)["toc"] >= 3),
+                js("document.getElementById('btn-note-edit-top').click()", lambda _: None),
+                later(1400, visual_again),
+            ),
         )
 
     def visual_again() -> None:
@@ -1092,19 +1138,48 @@ def main() -> int:
         #: The recents list is remembered by the shell; a fresh start shows it. hello.md is opened
         #: last so it is the newest entry, whatever else this run touched.
         window.open_page("/notes/hello.md")
-        later(900, lambda: js("location.hash = '#'", lambda _: later(200, lambda: window.view.reload())))
+        #: A page global does not survive a reload, so it marks the moment the fresh page is up:
+        #: without it the recents check can pass on the *old* page, before the reload lands.
+        later(900, lambda: js(
+            "window.__pre_reload = true; location.hash = '#';",
+            lambda _: later(200, lambda: window.view.reload()),
+        ))
         wait_for(
-            "!document.getElementById('app-view').hidden && !document.getElementById('view-recents').hidden",
+            "!window.__pre_reload && !document.getElementById('app-view').hidden &&"
+            " !document.getElementById('view-recents').hidden",
             lambda: js(
                 "JSON.stringify({rows:document.querySelectorAll('#recents-list li').length,"
                 "text:document.getElementById('recents-list').textContent.slice(0,120)})",
                 lambda raw: (
                     check("startup_shows_recents", json.loads(raw)["rows"] >= 1),
                     check("recents_lists_the_note", "hello" in json.loads(raw)["text"]),
-                    lock(),
+                    js("location.hash = '#/note/notes/hello.md'", lambda _: None),
+                    wait_for(
+                        "!document.getElementById('view-note').hidden &&"
+                        " document.getElementById('note-title').textContent.indexOf('Hello') >= 0",
+                        restart_visual,
+                        tries=60,
+                    ),
                 ),
             ),
             tries=60,
+        )
+
+    def restart_visual() -> None:
+        #: The chosen editor mode is kept in ui.json, so it survives the page restart (the shell's
+        #: profile keeps no storage): the editor opens in the mode picked before the reload.
+        js("JSON.stringify({visualDefault:window.vaultShellApp.visualEditorDefault()})",
+           lambda raw: check("visual_default_after_reload", json.loads(raw)["visualDefault"]))
+        js("document.getElementById('btn-note-edit-top').click()", lambda _: None)
+        wait_for(
+            "!!document.querySelector('#visual-editor .ProseMirror') &&"
+            " !document.getElementById('visual-editor').hidden",
+            lambda: (
+                check("visual_default_survives_restart", True),
+                js("document.getElementById('btn-cancel').click()", lambda _: None),
+                later(400, lock),
+            ),
+            tries=80,
         )
 
     def font_setting() -> None:
@@ -1147,10 +1222,33 @@ def main() -> int:
             "__native",
             lambda raw: (
                 check("native_open_handled", json.loads(raw or "{}").get("handled")),
-                check("native_viewer_text", viewer.last_text, "token=alpha-secret"),
-                spotlight(),
+                check(
+                    "viewer_page_text",
+                    controller.shell_viewer.bridge.text,
+                    "token=alpha-secret",
+                ),
+                check("viewer_page_visible", controller.shell_viewer.isVisible()),
+                settings_page(),
             ),
         )
+
+    def settings_page() -> None:
+        controller.open_settings()
+
+        def inspect() -> None:
+            panel = controller.shell_settings
+            panel.page.runJavaScript(
+                "document.querySelectorAll('.rail-item').length",
+                lambda count: (
+                    check("settings_page_opens", panel.isVisible()),
+                    check("settings_rail_sections", int(count or 0), 8),
+                    panel.try_close(),
+                    check("settings_page_hides", not panel.isVisible()),
+                    spotlight(),
+                ),
+            )
+
+        later(1500, inspect)
 
     def lock() -> None:
         js("window.vaultShell.post('/api/session/lock', {})", lambda _: None)
@@ -1158,6 +1256,8 @@ def main() -> int:
             check("page_lock_locked", session.is_locked),
             check("page_lock_screen", controller.current_screen, "unlock"),
             check("page_lock_hidden", window.isHidden()),
+            check("viewer_hidden_on_lock", not controller.shell_viewer.isVisible()),
+            check("viewer_cleared_on_lock", controller.shell_viewer.bridge.text, ""),
             finish(),
         ))
 

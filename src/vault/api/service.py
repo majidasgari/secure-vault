@@ -19,6 +19,7 @@ from typing import Any, Callable, Iterable
 
 from ..core.chunking import CHUNK_MODES
 from ..core import emoji as emoji_mod
+from ..core import icons as icon_mod
 from ..core.semantics import normalize_folder_key
 from ..core.security import LEVELS, SOURCE_BROWSER, SOURCE_MCP, SOURCE_UI
 from ..errors import (
@@ -351,6 +352,7 @@ class Service:
             "sensitivity": row["sensitivity"],
             "tags": tags,
             "emoji": row.get("emoji"),
+            "icon": row.get("icon"),
             "secret": row["sensitivity"] != "normal",
         }
 
@@ -373,6 +375,7 @@ class Service:
             "path": _api_path(logical),
             "name": logical.rsplit("/", 1)[-1],
             "emoji": row.get("emoji"),
+            "icon": row.get("icon"),
             "content": content,
             "sensitivity": row["sensitivity"],
             "size": int(row["size"]),
@@ -463,6 +466,7 @@ class Service:
             "path": _api_path(logical),
             "name": logical.rsplit("/", 1)[-1],
             "emoji": row.get("emoji"),
+            "icon": row.get("icon"),
             "encoding": "base64",
             "content_base64": base64.b64encode(data).decode("ascii"),
             "sensitivity": row["sensitivity"],
@@ -610,6 +614,19 @@ class Service:
         row = self.session.set_emoji(logical, label, source=role)
         entry = self._entry(row)
         entry["emoji"] = label
+        return entry
+
+    def _h_set_icon(self, params: dict, role: str, session_id: str) -> dict:
+        """Set or clear the favicon label of a folder/file (``icon: null`` clears it).
+
+        The value is a small ``data:image/…`` URI; the reply is the whole entry, so the caller
+        can repaint one row (or the viewer's header badge) without re-listing anything.
+        """
+        logical = normalize_vault_path(self._text(self._require(params, "path"), param="path"))
+        label = icon_mod.normalize(params.get("icon"))
+        row = self.session.set_icon(logical, label, source=role)
+        entry = self._entry(row)
+        entry["icon"] = label
         return entry
 
     def _h_emoji_palette(self, params: dict, role: str, session_id: str) -> dict:
@@ -1173,6 +1190,7 @@ class Service:
                 "size": int(row["size"]),
                 "mtime": int(row["mtime"]),
                 "emoji": row.get("emoji"),
+                "icon": row.get("icon"),
                 "note": None,
                 "_id": int(row["id"]),
                 "note_count": 0,
@@ -1264,6 +1282,7 @@ class Service:
         "vault.set_sensitivity": (_h_set_sensitivity, _BOTH),
         "vault.set_tags": (_h_set_tags, _BOTH),
         "vault.set_emoji": (_h_set_emoji, _BOTH),
+        "vault.set_icon": (_h_set_icon, _BOTH),
         "vault.emoji_palette": (_h_emoji_palette, _BOTH),
         "vault.learning_list": (_h_learning_list, _BOTH),
         "vault.learning_start": (_h_learning_start, _BOTH),

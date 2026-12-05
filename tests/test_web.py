@@ -24,6 +24,12 @@ from vault.web.server import WebServer
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WEBUI_DIR = REPO_ROOT / "src" / "vault" / "webui"
+
+#: A 1x1 PNG, used as a favicon label in the metadata tests.
+FAVICON = (
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
+    "AAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
 I18N_DIR = REPO_ROOT / "i18n"
 
 
@@ -1015,18 +1021,50 @@ class PreviewSpaTest(unittest.TestCase):
         ).read_text(encoding="utf-8"))
 
     def test_the_editor_saves_in_place_or_goes_back(self) -> None:
-        #: Two exits: «ذخیره» stays in the editor, «ذخیره و بازگشت» writes and lands on the note.
+        #: Two exits: «ذخیره» stays in the editor, «ذخیره و بازگشت» writes and lands on the
+        #: folder the file lives in, so the next note is one click away.
         self.assertIn('id="btn-save-back"', self.html)
         self.assertIn('data-i18n="web.save_back"', self.html)
         self.assertIn("saveFile(true)", self.js)
         self.assertIn("saveFile(false)", self.js)
         body = _spa_function(self.js, "saveFile")
-        self.assertIn('showView("note")', body)
-        self.assertIn("state.editing = false", body)
+        self.assertIn("leaveEditorForFolder()", body)
+        leave = _spa_function(self.js, "leaveEditorForFolder")
+        self.assertIn("navigateFolder(", leave)
+        self.assertIn("#/folder", leave)
+        self.assertIn("exitEditMode()", leave)
+        #: A route that does not change fires no hashchange: the folder is loaded directly then.
+        self.assertIn("loadFolder(folder)", leave)
         root = Path(__file__).resolve().parents[1]
         for lang in ("fa", "en"):
             catalogue = json.loads((root / "i18n" / f"{lang}.json").read_text(encoding="utf-8"))
             self.assertIn("web.save_back", catalogue)
+
+    def test_opening_another_note_leaves_the_editor(self) -> None:
+        #: Editing is a state of the note view, so every route change must close it. Leaving only
+        #: the visual DOM behind kept the *previous* file's editor pane on screen after a
+        #: double-click on another note — and Save would have written that text into the new path.
+        show = _spa_function(self.js, "showView")
+        self.assertIn("exitEditMode()", show)
+        exit_edit = _spa_function(self.js, "exitEditMode")
+        self.assertIn("closeVisualEditor()", exit_edit)
+        self.assertIn("setNoteEditingVisual(false)", exit_edit)
+        self.assertIn("state.editing = false", exit_edit)
+        for opener in ("showNoteResult", "showBinary", "cancelEdit"):
+            self.assertIn("exitEditMode()", _spa_function(self.js, opener))
+        #: The remembered «ادیتور بصری» choice is not what gets cleared here.
+        self.assertNotIn("rememberVisualPreference", exit_edit)
+        #: Entering the editor still honours that choice.
+        self.assertIn("savedVisualPreference()", _spa_function(self.js, "enterEditMode"))
+        self.assertIn("openVisualEditor()", _spa_function(self.js, "enterEditMode"))
+        #: The auto-open and a click can overlap while the bundle loads; the second call joins the
+        #: running mount instead of mounting twice on the same root.
+        self.assertIn("visual.opening", _spa_function(self.js, "openVisualEditor"))
+        #: An async read that resolves after the user moved on must not replace the view (it could
+        #: show the file they left), and a re-read must not throw away the editor's unsaved text.
+        self.assertIn("noteOpens", _spa_function(self.js, "openFileInPage"))
+        self.assertIn("noteOpens += 1", _spa_function(self.js, "showView"))
+        self.assertIn("state.editing && state.file", _spa_function(self.js, "showNoteResult"))
 
     def test_the_preview_has_its_own_pin(self) -> None:
         #: The panel pins like the sidebar: docked (a grid column) or floating over the page.
@@ -1699,6 +1737,31 @@ class EmojiTest(_WebTestCase):
         self.assertEqual(status, 200, data)
         self.assertIsNone(data["result"]["emoji"])
 
+    def test_a_favicon_label_round_trips_in_every_payload(self) -> None:
+        """Set, list, read and clear a public site icon (a data URI)."""
+        self.unlock()
+        status, data = self.call("vault.set_icon", {"path": "/notes/a.md", "icon": FAVICON})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["result"]["icon"], FAVICON)
+        status, data = self.call("vault.list_folder", {"path": "/notes"})
+        entry = next(e for e in data["result"]["entries"] if e["name"] == "a.md")
+        self.assertEqual(entry["icon"], FAVICON)
+        status, data = self.call("vault.read_file", {"path": "/notes/a.md"})
+        self.assertEqual(data["result"]["icon"], FAVICON)
+        status, data = self.call("vault.search_filenames", {"query": "a.md"})
+        self.assertEqual(data["result"]["results"][0]["icon"], FAVICON)
+        status, data = self.call("vault.set_icon", {"path": "/notes/a.md", "icon": None})
+        self.assertEqual(status, 200, data)
+        self.assertIsNone(data["result"]["icon"])
+
+    def test_a_favicon_must_be_a_small_image_data_uri(self) -> None:
+        """A word, an oversized value and a non-base64 payload are BAD_REQUEST."""
+        self.unlock()
+        for bad in ("notes", "data:image/png;base64," + "A" * (200 * 1024)):
+            status, data = self.call("vault.set_icon", {"path": "/notes/a.md", "icon": bad})
+            self.assertEqual(status, 400, data)
+            self.assertEqual(data["error"]["code"], "BAD_REQUEST")
+
     def test_labels_are_refused_when_they_are_not_glyphs(self) -> None:
         """A word and an over-long value are both BAD_REQUEST."""
         self.unlock()
@@ -1742,16 +1805,23 @@ class EmojiSpaTest(unittest.TestCase):
         raise AssertionError(f"unbalanced braces in {name}")
 
     def test_the_folder_list_uses_the_label_with_a_folder_fallback(self) -> None:
-        """A labelled folder shows its glyph, an unlabelled one shows 📁."""
+        """A labelled folder shows its glyph (or favicon); an unlabelled one shows 📁."""
         body = self._function("renderFolderView")
-        self.assertIn('entry.emoji || "📁"', body)
+        self.assertIn('emojiSpan(entry, "📁")', body)
+
+    def test_a_favicon_wins_over_the_emoji(self) -> None:
+        """The shared helper paints an <img> when the path has an icon, else the emoji."""
+        body = self._function("emojiSpan")
+        self.assertIn("entry.icon", body)
+        self.assertIn('className = "row-icon"', body)
+        self.assertIn("entry.emoji", body)
 
     def test_the_note_and_tree_rows_carry_the_label(self) -> None:
         """Files and tree nodes render it as their own span, beside the name."""
         self.assertIn("emojiSpan(entry)", self._function("renderFolderView"))
         self.assertIn("emojiSpan(node)", self._function("buildTreeRow"))
         self.assertIn("emojiSpan(hit)", self._function("renderSearchResults"))
-        self.assertIn("state.file.emoji", self._function("renderNoteView"))
+        self.assertIn("emojiSpan(state.file)", self._function("renderNoteView"))
 
     def test_the_picker_posts_the_label_and_refreshes(self) -> None:
         """Saving calls ``vault.set_emoji`` and re-renders the surfaces on screen."""

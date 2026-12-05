@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="fa" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>Secure Vault</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="settings.css">
+</head>
+<body class="settings-body">
+  <div class="settings-shell">
+    <header class="settings-head">
+      <div class="settings-brand">
+        <span class="settings-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+               stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3.1"></circle>
+            <path d="M12 2.6v2.2M12 19.2v2.2M21.4 12h-2.2M4.8 12H2.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6M18.7 18.7l-1.6-1.6M6.9 6.9 5.3 5.3"></path>
+          </svg>
+        </span>
+        <div class="settings-brand__text">
+          <h1 data-label="settings.title"></h1>
+          <p id="settings-subtitle" data-label="settings.subtitle"></p>
+        </div>
+      </div>
+      <div class="settings-head__actions">
+        <span class="settings-dirty" id="settings-dirty" data-label="settings.unsaved" hidden></span>
+        <button type="button" class="settings-x" id="settings-x" data-label-title="web.close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" aria-hidden="true">
+            <path d="m6 6 12 12M18 6 6 18"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="settings-main">
+      <nav class="settings-rail" role="tablist" aria-orientation="vertical">
+        <button type="button" class="rail-item is-active" data-section="general" role="tab">
+          <span class="rail-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"></path><circle cx="16" cy="7" r="2.4"></circle><circle cx="10" cy="17" r="2.4"></circle></svg>
+          </span>
+          <span class="rail-label" data-label="settings.tab_general"></span>
+        </button>
+        <button type="button" class="rail-item" data-section="vault" role="tab">
+          <span class="rail-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="3"></rect><circle cx="12" cy="12" r="3.4"></circle><path d="M12 8.6V7M12 17v-1.6"></path></svg>
+          </span>
+          <span class="rail-label" data-label="settings.tab_vault"></span>
+        </button>
+        <button type="button" class="rail-item" data-section="semantic" role="tab">
+          <span class="rail-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.6"></circle><circle cx="5" cy="6.5" r="2"></circle><circle cx="19" cy="6.5" r="2"></circle><circle cx="5" cy="17.5" r="2"></circle><circle cx="19" cy="17.5" r="2"></circle><path d="m6.7 7.8 3.4 2.6M17.3 7.8l-3.4 2.6M6.7 16.2l3.4-2.6M17.3 16.2l-3.4-2.6"></path></svg>
+          </span>
+          <span class="rail-label" data-label="settings.tab_semantic"></span>
+        </button>
+        <button type="button" class="rail-item" data-section="importer" role="tab">
+          <span class="rail-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"></path><path d="m7.5 9.5 4.5 4.5 4.5-4.5"></path><path d="M4 16.5v2A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5v-2"></path></svg>
+          </span>
+          <span class="rail-label" data-label="settings.tab_importer"></span>
+        </button>
+        <button type="button" class="rail-item" data-section="web" role="tab">
+          <span class="rail-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"></circle><path d="M3.5 12h17M12 3.5c2.4 2.3 3.7 5.3 3.7 8.5S14.4 18.2 12 20.5c-2.4-2.3-3.7-5.3-3.7-8.5S9.6 5.8 12 3.5Z"></path></svg>
+          </span>
+          <span class="rail-label" data-label="settings.tab_web"></span>
+        </button>
+        <button type="button" class="rail-item" data-section="fingerprint" role="tab">
+          <span class="rail-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"></path><path d="M14 13.12c0 2.38 0 6.38-1 8.88"></path><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"></path><path d="M2 12a10 10 0 0 1 18-6"></path><path d="M2 16h.01"></path><path d="M21.8 16c.2-2 .131-5.354 0-6"></path><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"></path><path d="M8.65 22c.21-.66.45-1.32.57-2"></path><path d="M9 6.8a6 6 0 0 1 9 5.2v2"></path></svg>
+          </span>
+          <span class="rail-label" data-label="settings.tab_fingerprint"></span>
+        </button>
+        <button type="button" class="rail-item" data-section="sync" role="tab">
+          <span class="rail-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7.5A8.5 8.5 0 0 0 5.2 6L3.5 8"></path><path d="M3.5 3.5V8H8"></path><path d="M4 16.5A8.5 8.5 0 0 0 18.8 18l1.7-2"></path><path d="M20.5 20.5V16H16"></path></svg>
+          </span>
+          <span class="rail-label" data-label="settings.tab_sync"></span>
+        </button>
+        <button type="button" class="rail-item" data-section="log" role="tab">
+          <span class="rail-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h7l4 4V20a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 20V5A1.5 1.5 0 0 1 7.5 3.5Z"></path><path d="M14 3.5V8h4M9 12h6M9 15.5h6M9 19h4"></path></svg>
+          </span>
+          <span class="rail-label" data-label="settings.tab_log"></span>
+        </button>
+        <div class="rail-foot" id="settings-version"></div>
+      </nav>
+
+      <div class="settings-content" id="settings-content">
+        <!-- general -->
+        <section class="settings-section is-active" data-section="general" role="tabpanel">
+          <header class="section-head">
+            <h2 data-label="settings.tab_general"></h2>
+            <p data-label="settings.tab_general_hint"></p>
+          </header>
+          <div class="setting-grid">
+            <div class="setting-row">
+              <label for="set-language" data-label="settings.language"></label>
+              <select id="set-language"></select>
+            </div>
+            <div class="setting-row">
+              <label for="set-theme" data-label="settings.theme"></label>
+              <select id="set-theme"></select>
+            </div>
+            <div class="setting-row">
+              <label for="set-calendar" data-label="settings.calendar"></label>
+              <select id="set-calendar"></select>
+            </div>
+            <div class="setting-row">
+              <label for="set-font" data-label="settings.font"></label>
+              <select id="set-font"></select>
+            </div>
+          </div>
+          <div class="setting-row setting-row--wide">
+            <label for="set-home" data-label="settings.vault_home"></label>
+            <div class="inline-control">
+              <input id="set-home" type="text" dir="ltr" readonly>
+              <button type="button" class="ghost-btn" id="open-home" data-label="settings.open_folder"></button>
+            </div>
+          </div>
+          <div class="setting-grid">
+            <div class="setting-row">
+              <label for="set-autolock" data-label="settings.auto_lock"></label>
+              <input id="set-autolock" type="number" min="0" max="1440" step="1" inputmode="numeric">
+            </div>
+            <div class="setting-row setting-row--check">
+              <label class="check-line" for="set-minimized">
+                <input id="set-minimized" type="checkbox">
+                <span data-label="settings.start_minimized"></span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- vault -->
+        <section class="settings-section" data-section="vault" role="tabpanel">
+          <header class="section-head">
+            <h2 data-label="settings.tab_vault"></h2>
+            <p data-label="settings.tab_vault_hint"></p>
+          </header>
+          <div class="setting-grid">
+            <div class="setting-row">
+              <label for="set-level" data-label="settings.default_sensitivity"></label>
+              <select id="set-level"></select>
+            </div>
+            <div class="setting-row">
+              <label data-label="settings.plain_threshold"></label>
+              <p class="static-value is-mono" id="set-threshold" dir="ltr"></p>
+            </div>
+          </div>
+          <p class="hint" data-label="settings.plain_threshold_hint"></p>
+          <div class="action-card">
+            <div>
+              <strong data-label="settings.verify"></strong>
+              <p class="hint" id="verify-result" hidden></p>
+            </div>
+            <button type="button" class="ghost-btn" id="run-verify" data-label="settings.verify"></button>
+          </div>
+          <div class="action-card">
+            <div>
+              <strong data-label="settings.orphans"></strong>
+              <p class="hint" data-label="settings.orphans_hint"></p>
+              <p class="hint" id="orphans-result" hidden></p>
+            </div>
+            <button type="button" class="ghost-btn danger" id="run-purge" data-label="settings.purge_orphans"></button>
+          </div>
+        </section>
+
+        <!-- semantic -->
+        <section class="settings-section" data-section="semantic" role="tabpanel">
+          <header class="section-head">
+            <h2 data-label="settings.tab_semantic"></h2>
+            <p data-label="settings.tab_semantic_hint"></p>
+          </header>
+          <div class="setting-row setting-row--check">
+            <label class="check-line" for="set-semantic">
+              <input id="set-semantic" type="checkbox">
+              <span data-label="settings.semantic_enable"></span>
+            </label>
+          </div>
+          <div class="setting-grid">
+            <div class="setting-row">
+              <label for="set-semantic-model" data-label="settings.semantic_model"></label>
+              <input id="set-semantic-model" type="text" dir="ltr" spellcheck="false">
+            </div>
+            <div class="setting-row">
+              <label for="set-chunking" data-label="settings.semantic_chunking"></label>
+              <select id="set-chunking"></select>
+            </div>
+          </div>
+
+          <div class="setting-block">
+            <div class="setting-block__head">
+              <label data-label="settings.semantic_folders"></label>
+              <div class="mini-actions">
+                <button type="button" class="ghost-btn" id="folders-all" data-label="settings.semantic_select_all"></button>
+                <button type="button" class="ghost-btn" id="folders-none" data-label="settings.semantic_deselect_all"></button>
+              </div>
+            </div>
+            <p class="hint" data-label="settings.semantic_folders_hint"></p>
+            <div class="folder-list" id="folder-list"></div>
+          </div>
+
+          <div class="setting-row setting-row--wide">
+            <label for="set-db-path" data-label="settings.semantic_db_path"></label>
+            <div class="inline-control">
+              <input id="set-db-path" type="text" dir="ltr" spellcheck="false">
+              <button type="button" class="ghost-btn" id="browse-db" data-label="settings.semantic_db_browse"></button>
+            </div>
+          </div>
+          <p class="hint" id="db-hint"></p>
+
+          <div class="status-card">
+            <p id="semantic-status"></p>
+            <p id="semantic-cache" class="hint"></p>
+          </div>
+          <div class="button-row">
+            <button type="button" class="ghost-btn" id="semantic-index" data-label="settings.semantic_index"></button>
+            <button type="button" class="ghost-btn danger" id="semantic-clear" data-label="settings.semantic_cache_clear"></button>
+          </div>
+        </section>
+
+        <!-- importer -->
+        <section class="settings-section" data-section="importer" role="tabpanel">
+          <header class="section-head">
+            <h2 data-label="settings.tab_importer"></h2>
+            <p data-label="settings.tab_importer_hint"></p>
+          </header>
+          <div class="setting-row setting-row--wide">
+            <label for="set-mirror" data-label="settings.mirror_root"></label>
+            <input id="set-mirror" type="text" dir="ltr" spellcheck="false">
+          </div>
+          <div class="setting-row setting-row--wide">
+            <label for="set-globs" data-label="settings.sensitive_globs"></label>
+            <input id="set-globs" type="text" dir="ltr" spellcheck="false">
+          </div>
+          <div class="button-row">
+            <button type="button" class="ghost-btn" id="run-import" data-label="settings.run_import"></button>
+            <button type="button" class="ghost-btn" id="run-reindex" data-label="settings.reindex"></button>
+          </div>
+        </section>
+
+        <!-- web -->
+        <section class="settings-section" data-section="web" role="tabpanel">
+          <header class="section-head">
+            <h2 data-label="settings.tab_web"></h2>
+            <p data-label="settings.tab_web_hint"></p>
+          </header>
+          <div class="setting-row setting-row--check">
+            <label class="check-line" for="set-web-enabled">
+              <input id="set-web-enabled" type="checkbox">
+              <span data-label="settings.web_enabled"></span>
+            </label>
+          </div>
+          <div class="setting-grid">
+            <div class="setting-row">
+              <label for="set-web-host" data-label="settings.web_host"></label>
+              <input id="set-web-host" type="text" dir="ltr" spellcheck="false">
+            </div>
+            <div class="setting-row">
+              <label for="set-web-port" data-label="settings.web_port"></label>
+              <input id="set-web-port" type="number" min="0" max="65535" inputmode="numeric">
+            </div>
+          </div>
+          <div class="setting-row setting-row--check">
+            <label class="check-line" for="set-web-lan">
+              <input id="set-web-lan" type="checkbox">
+              <span data-label="settings.web_allow_lan"></span>
+            </label>
+          </div>
+          <div class="setting-row setting-row--check">
+            <label class="check-line" for="set-web-open">
+              <input id="set-web-open" type="checkbox">
+              <span data-label="settings.web_open_browser"></span>
+            </label>
+          </div>
+          <div class="setting-row">
+            <label data-label="settings.web_url"></label>
+            <p class="static-value" id="web-url" dir="ltr"></p>
+          </div>
+          <p class="hint" data-label="settings.web_shell_hint"></p>
+
+          <div class="divider"></div>
+          <div class="setting-row setting-row--check">
+            <label class="check-line" for="set-browser-autofill">
+              <input id="set-browser-autofill" type="checkbox">
+              <span data-label="settings.browser_autofill"></span>
+            </label>
+          </div>
+          <p class="hint" data-label="settings.browser_autofill_hint"></p>
+          <div class="setting-row setting-row--check">
+            <label class="check-line" for="set-browser-save">
+              <input id="set-browser-save" type="checkbox">
+              <span data-label="settings.browser_save"></span>
+            </label>
+          </div>
+          <p class="hint" data-label="settings.browser_save_hint"></p>
+        </section>
+
+        <!-- fingerprint -->
+        <section class="settings-section" data-section="fingerprint" role="tabpanel">
+          <header class="section-head">
+            <h2 data-label="settings.tab_fingerprint"></h2>
+            <p data-label="settings.tab_fingerprint_hint"></p>
+          </header>
+          <div class="status-card">
+            <p><span data-label="settings.fingerprint_status"></span>: <strong id="fingerprint-status"></strong></p>
+            <p class="hint"><span data-label="settings.fingerprint_device"></span>: <span id="fingerprint-device"></span></p>
+            <p class="hint" id="fingerprint-hint"></p>
+          </div>
+          <div class="button-row">
+            <button type="button" class="ghost-btn" id="fingerprint-enable" data-label="settings.fingerprint_enable"></button>
+            <button type="button" class="ghost-btn" id="fingerprint-test" data-label="settings.fingerprint_test"></button>
+            <button type="button" class="ghost-btn danger" id="fingerprint-disable" data-label="settings.fingerprint_disable"></button>
+          </div>
+        </section>
+
+        <!-- sync -->
+        <section class="settings-section" data-section="sync" role="tabpanel">
+          <header class="section-head">
+            <h2 data-label="settings.tab_sync"></h2>
+            <p data-label="settings.tab_sync_hint"></p>
+          </header>
+          <div class="setting-row setting-row--check">
+            <label class="check-line" for="set-sync-enabled">
+              <input id="set-sync-enabled" type="checkbox">
+              <span data-label="settings.sync_enabled"></span>
+            </label>
+          </div>
+          <div class="setting-grid">
+            <div class="setting-row">
+              <label for="set-sync-bucket" data-label="settings.sync_bucket"></label>
+              <input id="set-sync-bucket" type="text" dir="ltr" spellcheck="false">
+            </div>
+            <div class="setting-row">
+              <label for="set-sync-prefix" data-label="settings.sync_prefix"></label>
+              <input id="set-sync-prefix" type="text" dir="ltr" spellcheck="false">
+            </div>
+            <div class="setting-row">
+              <label for="set-sync-endpoint" data-label="settings.sync_endpoint"></label>
+              <input id="set-sync-endpoint" type="text" dir="ltr" spellcheck="false">
+            </div>
+            <div class="setting-row">
+              <label for="set-sync-region" data-label="settings.sync_region"></label>
+              <input id="set-sync-region" type="text" dir="ltr" spellcheck="false">
+            </div>
+            <div class="setting-row">
+              <label for="set-sync-access" data-label="settings.sync_access_key"></label>
+              <input id="set-sync-access" type="password" dir="ltr" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="setting-row">
+              <label for="set-sync-secret" data-label="settings.sync_secret_key"></label>
+              <input id="set-sync-secret" type="password" dir="ltr" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+          <p class="hint" data-label="settings.sync_credentials_hint"></p>
+          <p class="hint" id="sync-hint"></p>
+          <div class="status-card">
+            <p id="sync-state"></p>
+          </div>
+          <div class="button-row">
+            <button type="button" class="ghost-btn" id="sync-test" data-label="settings.sync_test"></button>
+            <button type="button" class="ghost-btn" id="sync-now" data-label="settings.sync_now"></button>
+            <button type="button" class="ghost-btn" id="sync-acquire" data-label="settings.sync_acquire"></button>
+            <button type="button" class="ghost-btn" id="sync-release" data-label="settings.sync_release"></button>
+          </div>
+        </section>
+
+        <!-- log -->
+        <section class="settings-section" data-section="log" role="tabpanel">
+          <header class="section-head">
+            <h2 data-label="settings.tab_log"></h2>
+            <p data-label="settings.tab_log_hint"></p>
+          </header>
+          <div class="setting-row setting-row--wide">
+            <label for="set-log-path" data-label="settings.log_path"></label>
+            <div class="inline-control">
+              <input id="set-log-path" type="text" dir="ltr" readonly>
+              <button type="button" class="ghost-btn" id="open-log" data-label="settings.open_log"></button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <label data-label="settings.log_level"></label>
+            <p class="static-value is-mono" id="log-level" dir="ltr"></p>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <footer class="settings-foot">
+      <p class="settings-foot__status" id="settings-status"></p>
+      <span class="settings-foot__spacer"></span>
+      <button type="button" class="ghost-btn" id="settings-close" data-label="web.close"></button>
+      <button type="button" class="primary" id="settings-save" data-label="settings.apply"></button>
+    </footer>
+  </div>
+
+  <div class="settings-modal" id="settings-modal" hidden>
+    <div class="settings-modal__card" role="dialog" aria-modal="true">
+      <h2 id="modal-title"></h2>
+      <p class="hint" id="modal-body"></p>
+      <div class="settings-modal__actions">
+        <button type="button" class="primary" id="modal-ok"></button>
+        <button type="button" class="ghost-btn" id="modal-cancel" data-label="web.cancel"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="settings-toasts" id="settings-toasts" aria-live="polite"></div>
+
+  <script src="settings.js"></script>
+</body>
+</html>

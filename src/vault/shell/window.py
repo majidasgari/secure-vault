@@ -2,12 +2,12 @@
 
 The page in ``src/vault/webui`` is the *only* interface. It is served over the ``vault://app``
 scheme (no port, no token) with the API bridged in-process; the window keeps the few things a
-page cannot do — the system tray, the native secret/image viewer, settings and import dialogs,
-the menu bar and its shortcuts, the geometry.
+page cannot do — the system tray, the secret viewer page, the native image viewer, settings and
+import dialogs, the menu bar and its shortcuts, the geometry.
 
 Secret content never enters this window: ``vault.read_file``/``vault.read_secret`` refuse the
-``secret``/``secretfile`` levels here (see ``LocalAPI``), and the page asks for the native
-viewer instead (``native("open", …)``).
+``secret``/``secretfile`` levels here (see ``LocalAPI``), and the page asks for the shell's
+separate viewer document instead (``native("open", …)``).
 """
 
 from __future__ import annotations

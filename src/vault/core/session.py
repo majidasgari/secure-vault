@@ -1723,6 +1723,37 @@ class VaultSession:
         )
         return row
 
+    def set_icon(
+        self, path: str, icon: str | None, *, source: str = SOURCE_UI
+    ) -> dict[str, Any]:
+        """Set (or clear, with ``None``) the favicon label of a folder or file.
+
+        The value is a small ``data:image/…`` URI (public site artwork), stored in the same
+        plaintext metadata row as the emoji and synced as a last-writer-wins op. An icon, when
+        present, is what both UIs paint beside the name; the emoji stays as the fallback.
+        """
+        from .icons import normalize as normalize_icon  # noqa: PLC0415 - tiny helper
+
+        logical = normalize_vault_path(path)
+        label = normalize_icon(icon)
+        self._require_unlocked()
+        self._require_writable("set_icon")
+        idx = self._require_index()
+        base_rev = journal_mod.current_rev(idx, logical)
+        idx.set_icon(logical, label)
+        self._journal_op("icon", logical, base_rev=base_rev, icon=label)
+        self.flush()
+        self._log(source=source, tool="set_icon", target_path=logical, outcome="allow")
+        row = idx.require_file(logical)
+        self._emit_activity(
+            kind="write",
+            tool="set_icon",
+            path=logical,
+            sensitivity=str(row["sensitivity"]),
+            outcome="allow",
+        )
+        return row
+
     # ------------------------------------------------------------------ learning
     def _learning_op(self, logical: str, file_id: int) -> None:
         """Record a learning mark for the peers (never moves the entry's revision).
@@ -1774,6 +1805,7 @@ class VaultSession:
             "path": "/" + logical.lstrip("/"),
             "sensitivity": row["sensitivity"],
             "emoji": row.get("emoji"),
+            "icon": row.get("icon"),
             "stage": stage,
             "total": learning.TOTAL_STAGES,
             "due": due,
@@ -1988,6 +2020,7 @@ class VaultSession:
             "path": "/" + logical.lstrip("/"),
             "name": logical.rsplit("/", 1)[-1],
             "emoji": file_row.get("emoji"),
+            "icon": file_row.get("icon"),
             "heading": str(row.get("heading") or ""),
             "text": text,
             "stage": stage,
@@ -2178,6 +2211,7 @@ class VaultSession:
                         "tags": idx.get_tags(child_path),
                         "note": self._store.get_folder_note(child_path),
                         "emoji": child.get("emoji"),
+                        "icon": child.get("icon"),
                         "entries": [],
                     }
                 )
@@ -2188,6 +2222,7 @@ class VaultSession:
             "is_dir": True,
             "note": self._store.get_folder_note(logical),
             "emoji": folder_row.get("emoji"),
+            "icon": folder_row.get("icon"),
             "entries": entries,
         }
 
@@ -2205,6 +2240,7 @@ class VaultSession:
             "tags": idx.get_tags(logical),
             "note": self._store.get_file_note(int(row["id"])),
             "emoji": row.get("emoji"),
+            "icon": row.get("icon"),
             "first_line": None,
         }
         if row["sensitivity"] == "normal":

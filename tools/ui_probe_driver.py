@@ -132,7 +132,8 @@ def main() -> None:
         [
             "google-chrome-stable", "--headless=new", "--no-sandbox", "--disable-gpu",
             "--disable-dev-shm-usage", f"--remote-debugging-port={port}",
-            "--user-data-dir=/tmp/cdp-profile-secure-vault", "--window-size=" + os.environ.get("PROBE_W", "1500") + "," + os.environ.get("PROBE_H", "950"), "about:blank",
+            "--user-data-dir=" + os.environ.get("PROBE_PROFILE", "/tmp/cdp-profile-secure-vault"),
+            "--window-size=" + os.environ.get("PROBE_W", "1500") + "," + os.environ.get("PROBE_H", "950"), "about:blank",
         ],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )

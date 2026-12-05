@@ -91,7 +91,7 @@
 
   //: The visual (Milkdown/Crepe) editor: its vendored module is ~4 MB, so it is imported the first
   //: time someone asks for it and reused for every mount after that.
-  var visual = { on: false, handle: null, loading: null, blobs: {} };
+  var visual = { on: false, handle: null, loading: null, opening: null, gen: 0, blobs: {} };
 
   var statusBase = "";
 
@@ -922,9 +922,7 @@
       var fileRow = document.createElement("li");
       fileRow.className = "tree-row tree-file current";
       fileRow.setAttribute("aria-current", "page");
-      var fileIcon = document.createElement("span");
-      fileIcon.className = "row-emoji";
-      fileIcon.textContent = "📄";
+      var fileIcon = emojiSpan(state.file, "📄");
       var fileName = document.createElement("span");
       fileName.className = "tree-name";
       fileName.dir = "auto";
@@ -1764,7 +1762,9 @@
       }
       nav.appendChild(btn);
     });
-    window.setTimeout(function () { scrollBreadcrumbsToEnd(nav); }, 0);
+    if (!opts.wrap) {
+      window.setTimeout(function () { scrollBreadcrumbsToEnd(nav); }, 0);
+    }
   }
 
   function subtreeNoteCounts() {
@@ -1839,6 +1839,7 @@
       //: Carried for the preview's meta line (a search hit has no mtime, a folder row does).
       mtime: entry.mtime,
       emoji: entry.emoji,
+      icon: entry.icon,
       note: entry.note
     };
   }
@@ -1862,9 +1863,7 @@
     dirs.forEach(function (entry) {
       var li = document.createElement("li");
       li.className = "notebook";
-      var icon = document.createElement("span");
-      icon.className = "row-emoji";
-      icon.textContent = entry.emoji || "📁";
+      var icon = emojiSpan(entry, "📁");
       var name = document.createElement("span");
       name.className = "notebook-name";
       name.textContent = displayName(entry);
@@ -2663,8 +2662,24 @@
   //: A label is metadata on the path (SPEC/07 §9). It is always rendered in its own span beside
   //: the name — never glued into the name text — so `dir="auto"` on the name keeps working and a
   //: neutral glyph cannot flip a Persian row.
-  function emojiSpan(entry) {
-    if (!entry || !entry.emoji) { return null; }
+  function emojiSpan(entry, fallback) {
+    //: A favicon is public site artwork and wins over the emoji label; the emoji stays as the
+    //: fallback when the icon is removed. Both are metadata on the path, never note content.
+    if (entry && entry.icon) {
+      var img = document.createElement("img");
+      img.className = "row-icon";
+      img.src = entry.icon;
+      img.alt = "";
+      img.loading = "lazy";
+      return img;
+    }
+    if (!entry || !entry.emoji) {
+      if (!fallback) { return null; }
+      var empty = document.createElement("span");
+      empty.className = "row-emoji";
+      empty.textContent = fallback;
+      return empty;
+    }
     var span = document.createElement("span");
     span.className = "row-emoji";
     span.textContent = entry.emoji;
@@ -2697,6 +2712,27 @@
       current.className = "emoji-current";
       current.textContent = entry.emoji || "—";
       modal.body.appendChild(current);
+
+      if (entry.icon) {
+        var favicon = document.createElement("img");
+        favicon.className = "emoji-current-icon";
+        favicon.src = entry.icon;
+        favicon.alt = "";
+        modal.body.appendChild(favicon);
+        var removeIcon = document.createElement("button");
+        removeIcon.type = "button";
+        removeIcon.className = "ghost";
+        removeIcon.textContent = t("viewer.remove_icon");
+        removeIcon.addEventListener("click", function () {
+          call("vault.set_icon", { path: entry.path, icon: null }).then(function () {
+            closeModal(modal.root);
+            showToast(t("viewer.icon_removed"), "ok");
+            entry.icon = null;
+            refreshAfterEmoji();
+          }).catch(function (err) { showToast(errorText(err), "error"); });
+        });
+        modal.actions.appendChild(removeIcon);
+      }
 
       var input = document.createElement("input");
       input.type = "text";
@@ -2759,10 +2795,18 @@
           showToast(t("emoji.too_long", { max: EMOJI_MAX }), "error");
           return;
         }
-        call("vault.set_emoji", { path: entry.path, emoji: value }).then(function () {
+        //: Choosing an emoji is choosing the label: a favicon would keep covering it, so it is
+        //: cleared first (the icon-only path is the viewer's own button / this modal's remove).
+        var cleared = entry.icon
+          ? call("vault.set_icon", { path: entry.path, icon: null })
+          : Promise.resolve(null);
+        cleared.then(function () {
+          return call("vault.set_emoji", { path: entry.path, emoji: value });
+        }).then(function () {
           closeModal(modal.root);
           showToast(t("emoji.saved"), "ok");
           entry.emoji = value || null;
+          entry.icon = null;
           refreshAfterEmoji();
         }).catch(function (err) { showToast(errorText(err), "error"); });
       });
@@ -2928,9 +2972,15 @@
   /* ----------------------------------------------------------- view panes */
   function showView(name) {
     if (typeof hideExcerptBubble === "function") { hideExcerptBubble(); }
-    // Leaving the edit view tears the visual editor down: its DOM must not survive into the note
-    // view (and a locked vault keeps nothing on screen).
-    if (name !== "edit" && visual.on) { closeVisualEditor(); }
+    //: Every route out of the editor goes through here (another note, a folder/tag/search, the
+    //: lock screen). Leaving it was only tearing the visual editor down, which left the *old*
+    //: file's editor pane on screen while `state.file` already pointed at the new file — a
+    //: double-click on another note showed the last edited document, and Save would have written
+    //: that text into the new path. Exiting also brings the note's own title/body/tags back.
+    if (name !== "edit") { exitEditMode(); }
+    //: A note read that is still in flight must not pop over the folder/tag/search view the user
+    //: just opened: moving away from the note view invalidates it.
+    if (name !== "note") { noteOpens += 1; }
     //: A list can be scrolled far down; the next view must start at its top, not mid-page.
     var center = $("#panel-center");
     if (center) { center.scrollTop = 0; }
@@ -2994,6 +3044,7 @@
     state.dirty = false;
     state.editing = false;
     state.preview = false;
+    exitEditMode();
     rememberRecent(entry.path);
     renderNoteView();
     showView("note");
@@ -3195,6 +3246,9 @@
     var handle = visual.handle;
     var root = $("#visual-editor");
     var area = $("#editor");
+    //: A mount that is still loading the bundle belongs to this view: the generation makes it tear
+    //: itself down instead of appearing later into a pane the user has already left.
+    visual.gen += 1;
     visual.handle = null;
     visual.on = false;
     if (handle) {
@@ -3213,11 +3267,16 @@
 
   function openVisualEditor() {
     if (visual.on || !visualAllowed()) { return Promise.resolve(false); }
+    //: Entering the editor auto-opens the remembered mode, so a click can arrive while that mount
+    //: is still loading the bundle. A second `createVisualEditor` on the same root fights the first
+    //: one for the DOM and neither ends up mounted: join the mount that is already running.
+    if (visual.opening) { return visual.opening; }
     var root = $("#visual-editor");
     var area = $("#editor");
     if (!root || !area) { return Promise.resolve(false); }
+    var gen = visual.gen;
     pushBusy();
-    return visualModule().then(function (mod) {
+    var mount = visualModule().then(function (mod) {
       return mod.createVisualEditor({
         root: root,
         value: area.value,
@@ -3228,6 +3287,11 @@
         resolveUrl: visualImageURL
       });
     }).then(function (handle) {
+      if (gen !== visual.gen) {
+        //: The editor was left while the bundle loaded: this mount has no view to live in.
+        try { handle.destroy(); } catch (err) { /* it never reached the DOM */ }
+        return false;
+      }
       visual.handle = handle;
       visual.on = true;
       area.hidden = true;
@@ -3247,9 +3311,12 @@
       showToast(t("editor.visual_failed"), "error");
       return false;
     }).then(function (opened) {
+      if (visual.opening === mount) { visual.opening = null; }
       popBusy();
       return opened;
     });
+    visual.opening = mount;
+    return mount;
   }
 
   function toggleVisualEditor() {
@@ -3263,7 +3330,9 @@
       return Promise.resolve(false);
     }
     return openVisualEditor().then(function (opened) {
-      rememberVisualPreference(opened);
+      //: Only a mount that actually opened is remembered: a failed/cancelled one must not wipe
+      //: the choice the user made earlier (turning the mode *off* is handled above).
+      if (opened) { rememberVisualPreference(true); }
       return opened;
     });
   }
@@ -3375,20 +3444,35 @@
     }).then(function (name) { return createFolder(name); });
   }
 
+  //: Every note open gets a sequence number: a read that resolves after the user has navigated
+  //: elsewhere must not replace the view with the file they left (the double-click race).
+  var noteOpens = 0;
+
   function openFile(entry) {
     if (state.dirty && !window.confirm(t("editor.unsaved_text"))) { return; }
+    //: A deliberate open of a *different* note leaves the editor (the new file replaces it). The
+    //: same path is not an exit: a boot route that is applied a second time, or a re-read after a
+    //: level change, must not throw away the text being edited. `showNoteResult` drops that read.
+    if (state.editing && state.file && state.file.path !== entry.path) { exitEditMode(); }
+    //: A new open invalidates any read still in flight, whatever this one turns out to be. The
+    //: number is taken here, before the native round trip, so an older click cannot win by
+    //: answering later.
+    var seq = ++noteOpens;
     // In the desktop shell the native side owns the secret levels (its viewer) and pictures:
     // it decides, and tells us whether the page should render the file or stay out of it.
     if (window.__VAULT_SHELL__ && window.vaultShell) {
       return window.vaultShell.native("open", { path: entry.path }).then(function (verdict) {
+        if (seq !== noteOpens) { return; }
         if (verdict && verdict.handled) { return; }
-        return openFileInPage(entry);
-      }).catch(function () { return openFileInPage(entry); });
+        return openFileInPage(entry, seq);
+      }).catch(function () {
+        if (seq === noteOpens) { return openFileInPage(entry, seq); }
+      });
     }
-    return openFileInPage(entry);
+    return openFileInPage(entry, seq);
   }
 
-  function openFileInPage(entry) {
+  function openFileInPage(entry, seq) {
     // Neither secret level is ever rendered in this page by us: the desktop app asks, and the
     // text it approves comes back into the plain-text modal (see `requestSecretDisplay`).
     if (entry.sensitivity === "secretfile" || entry.sensitivity === "secret") {
@@ -3403,8 +3487,11 @@
       return Promise.resolve();
     }
     return call("vault.read_file", { path: entry.path }).then(function (result) {
+      //: A newer navigation (or a folder/tag view) won: this answer is about a file the user left.
+      if (seq !== noteOpens) { return; }
       showNoteResult(result);
     }).catch(function (err) {
+      if (seq !== noteOpens) { return; }
       if (err.code === "PERMISSION_DENIED" && err.details && err.details.requires_approval) {
         // A deep link (`#/note/<path>`) carries no level, so the answer is what tells us.
         return requestSecretDisplay(err.details.path || entry.path);
@@ -3414,6 +3501,9 @@
   }
 
   function showNoteResult(result) {
+    //: A re-read that the page started itself can land while the same note is being edited: the
+    //: user's unsaved text wins, so the result is dropped instead of replacing the editor.
+    if (state.editing && state.file && state.file.path === result.path) { return; }
     state.file = {
       path: result.path,
       name: result.path.split("/").pop(),
@@ -3429,6 +3519,9 @@
     state.dirty = false;
     state.editing = false;
     state.preview = false;
+    //: The previous file may still be in the editor (the double-click case): tear it down before
+    //: the new note renders, so no stale document or `__hiddenBefore` state leaks into the view.
+    exitEditMode();
     rememberRecent(result.path);
     renderNoteView();
     showView("note");
@@ -3538,15 +3631,21 @@
 
   function renderNoteView() {
     if (!state.file) { return; }
-    renderBreadcrumbs($("#note-crumbs"), state.file.path, navigateFolder, { file: true });
+    renderBreadcrumbs($("#note-crumbs"), state.file.path, navigateFolder, { file: true, wrap: true });
     //: The document's own title (its first `# heading`) heads the page, exactly like the
     //: preview; the file name is metadata (the breadcrumb keeps it). The heading itself is
     //: dropped from the rendered body so it is not printed twice.
     var heading = documentTitle(state.file.content);
     var titleText = heading || state.file.name;
-    $("#note-title").textContent =
-      (state.file.emoji ? state.file.emoji + " " : "") + titleText;
-    $("#note-title").setAttribute("dir", blockDir(titleText || ""));
+    var titleNode = $("#note-title");
+    titleNode.textContent = "";
+    var titleIcon = emojiSpan(state.file);
+    if (titleIcon) {
+      titleNode.appendChild(titleIcon);
+      titleNode.appendChild(document.createTextNode(" "));
+    }
+    titleNode.appendChild(document.createTextNode(titleText));
+    titleNode.setAttribute("dir", blockDir(titleText || ""));
     var updated = formatDate(state.file.mtime);
     var created = formatDate(state.file.created || state.file.mtime);
     $("#note-meta").textContent =
@@ -3799,6 +3898,18 @@
     syncPreviewLayout();
   }
 
+  //: Leaving the editor is one step for every exit: the rich-text pane is destroyed, the note's
+  //: own parts come back and the page stops believing it is editing. The remembered «ادیتور بصری»
+  //: preference is deliberately untouched — only the current file's editor is torn down.
+  function exitEditMode() {
+    if (visual.on || visual.opening) { closeVisualEditor(); }
+    var pane = $("#view-edit");
+    if (state.editing || (pane && !pane.hidden)) {
+      state.editing = false;
+      setNoteEditingVisual(false);
+    }
+  }
+
   function enterEditMode() {
     if (!state.file || state.file.sensitivity === "secretfile" || state.file.binary) { return; }
     closeVisualEditor();          // every entry into the editor starts from the plain textarea
@@ -3815,27 +3926,43 @@
     //: the editor takes the centre, so the sidebar (contents/preview) stays where it was.
     setNoteEditingVisual(true);
     // The chosen mode is remembered for this tab, but never for a file that may not be rendered.
-    if (savedVisualPreference() && visualAllowed()) { toggleVisualEditor(); }
+    if (savedVisualPreference() && visualAllowed()) { openVisualEditor(); }
     else { $("#editor").focus(); }
   }
 
   function cancelEdit() {
     if (state.dirty && !window.confirm(t("editor.unsaved_text"))) { return; }
     state.dirty = false;
-    state.editing = false;
-    setNoteEditingVisual(false);
+    exitEditMode();
     if (state.file) { renderNoteView(); }
     else { showView("welcome"); }
   }
 
+  //: «ذخیره و بازگشت» lands where the file lives: the folder listing it belongs to, so the next
+  //: note is one click away. The note itself stays one click further (its own row in that listing).
+  function leaveEditorForFolder() {
+    var folder = "/";
+    if (state.file) {
+      var parts = String(state.file.path).split("/");
+      parts.pop();
+      folder = parts.join("/") || "/";
+    }
+    exitEditMode();
+    var target = "#/folder" + (folder === "/" ? "/" : folder);
+    //: A route that does not change fires no hashchange, so load the folder directly in that case.
+    if ((window.location.hash || "") === target) { loadFolder(folder); }
+    else { navigateFolder(folder); }
+  }
+
   //: Two ways out of the editor, side by side: «ذخیره» keeps it open for more writing,
-  //: «ذخیره و بازگشت» writes and lands on the note. Both go through here so a save is one write.
+  //: «ذخیره و بازگشت» writes and lands on the folder the file is in. Both go through here so a
+  //: save is one write.
   function saveFile(leave) {
     if (!state.file) { return; }
     var back = leave === true;
     if (state.dirty === false) {
       // Nothing changed: leaving still leaves, saving alone just says so.
-      if (back) { renderNoteView(); showView("note"); state.editing = false; }
+      if (back) { leaveEditorForFolder(); }
       else { showToast(t("web.nothing_to_save"), "ok"); }
       return;
     }
@@ -3847,13 +3974,8 @@
       $("#dirty-indicator").hidden = true;
       showToast(t("web.saved"), "ok");
       loadIndex();
-      renderNoteView();
-      if (back) {
-        state.editing = false;
-        setNoteEditingVisual(false);
-        var pane = $("#view-note");
-        if (pane) { pane.scrollTop = 0; }
-      }
+      if (back) { leaveEditorForFolder(); }
+      else { renderNoteView(); }
     }).catch(function (err) { showToast(errorText(err), "error"); }).then(popBusy);
   }
 
@@ -5842,6 +5964,7 @@
     },
     setFont: setFont,
     setVisualEditorDefault: function (on) { state.visualDefault = !!on; },
+    visualEditorDefault: function () { return !!state.visualDefault; },
     setTheme: function (mode) {
       state.theme = mode === "light" ? "light" : "dark";
       applyTheme();

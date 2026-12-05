@@ -7,6 +7,12 @@
  * cross-origin was requested. (A block comment: the driver prepends `window.__TEST__ = ` inline.)
  */
 async (lines, log, until, sleep) => {
+  //: Start from a known editor mode: the probe tests the toggle flow itself, and a remembered
+  //: «ادیتور بصری» from an earlier run in the same browser profile would open it for us.
+  let storedPref = null;
+  try { storedPref = localStorage.getItem("vault_visual"); } catch (e) { storedPref = "ERR"; }
+  if (window.vaultShellApp) { window.vaultShellApp.setVisualEditorDefault(false); }
+  log(true, "stored editor preference", String(storedPref));
   const dir = (el) => (el ? getComputedStyle(el).direction : "(none)");
   const pane = () => document.getElementById("visual-editor");
   const area = () => document.getElementById("editor");
@@ -149,14 +155,20 @@ async (lines, log, until, sleep) => {
       JSON.stringify((area().value.split("\n")[2] || "")).slice(0, 80));
   log(document.getElementById("dirty-indicator").hidden === false, "the note is marked dirty");
 
-  // Save → the note view, with the editor gone and the new text in the article.
+  // «ذخیره» keeps the editor open for more writing; the typed text is already in the textarea.
   document.getElementById("btn-save").click();
-  const saved = await until(() => shown("view-note"), "the note view after save", 40);
-  log(!!saved, "save returns to the note view");
+  await sleep(800);
+  log(shown("view-edit"), "a plain save keeps the editor open");
+  log(pane().hidden === false, "the visual editor stays mounted after a plain save");
   const inBody = await until(() => document.getElementById("note-body").textContent.indexOf("تایپ‌شده") >= 0,
       "the saved text in the article", 30);
   log(!!inBody, "the typed text is in the saved note",
       JSON.stringify(document.getElementById("note-body").textContent.slice(0, 50)));
+
+  // «ذخیره و بازگشت» writes and lands on the folder the file lives in.
+  document.getElementById("btn-save-back").click();
+  const wentBack = await until(() => shown("view-folder"), "the folder view after save-and-back", 40);
+  log(!!wentBack, "save-and-back returns to the folder");
   log(pane().hidden === true && pane().childNodes.length === 0, "saving tears the editor down");
 
   // And it survives a reload of the note from the vault.

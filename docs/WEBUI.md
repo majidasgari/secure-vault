@@ -264,9 +264,12 @@ The browser is the primary interface, so the shell stays deliberately small:
   «عادی» and «محرمانه» only (`secretfile` is chosen in the settings or by the native app, and the
   page never edits such a file).
 * **The editor has two save exits.** «ذخیره» writes and keeps the editor open (a long note can be
-  saved in stages); «ذخیره و بازگشت» writes once and lands on the note view (`Ctrl/Cmd+Enter` is
-  the shortcut). «انصراف» still discards, asking first when there are unsaved changes. Both save
-  buttons go through the same `saveFile(leave)` call, so there is one write, not two.
+  saved in stages); «ذخیره و بازگشت» writes once and lands on the **folder the file lives in**, so
+  the next note is one click away (`Ctrl/Cmd+Enter` is the shortcut). «انصراف» still discards,
+  asking first when there are unsaved changes. Both save buttons go through the same
+  `saveFile(leave)` call, so there is one write, not two. Opening another note (or a folder, a tag,
+  a search result) while the editor is up always closes it first: editing is a state of the note
+  view, and a leftover editor pane would show the previous file's text over the new one.
 * **Mobile** (`≤ 860px`): a single column; the left panel becomes a drawer
   (`#btn-menu` toggles `.open`, `#mobile-backdrop` closes it, choosing a folder closes it),
   the search group moves to its own header row, the editor stacks above the preview, and the

@@ -35,6 +35,7 @@ def _result(row: dict[str, Any], match: str) -> dict[str, Any]:
         "size": int(row["size"]),
         "mtime": int(row["mtime"]),
         "emoji": row.get("emoji"),
+        "icon": row.get("icon"),
         "match": match,
     }
 

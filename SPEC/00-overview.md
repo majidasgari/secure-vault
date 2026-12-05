@@ -75,9 +75,9 @@ what `requirements.txt` lists; the app must never import anything else at runtim
     for markdown. The app now hosts the *whole* web UI in Qt (`vault/shell/`, `vault://app` +
     a QWebChannel bridge) so there is one interface to maintain, and no browser tab: the web
     server is not started by the desktop app (`--classic` still builds the old widget window,
-    which is what `--self-test` exercises). Secret content is refused to the page and shown by
-    the native viewer, so the "no secret in a web engine" rule is enforced by the API rather
-    than by the absence of a web view.
+    which is what `--self-test` exercises). Secret content is refused to the **main** page and
+    shown by a dedicated, network-blocked viewer document (or by the native viewer in
+    `--classic`), so a note's HTML can never read a password.
 
 ## 4. Data-leak model (must be stated in docs/SECURITY.md and honoured by the code)
 

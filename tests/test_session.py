@@ -16,6 +16,12 @@ from vault.errors import (
     VaultLocked,
 )
 
+#: A 1x1 PNG, used as a favicon label in the metadata tests.
+FAVICON = (
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
+    "AAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
 
 class SessionLifecycleTest(unittest.TestCase):
     """Create/unlock/lock and lock-state enforcement."""
@@ -351,6 +357,38 @@ class EmojiLabelTest(unittest.TestCase):
         hits = self.session.search_filenames("a.md")
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0]["emoji"], "📝")
+
+    def test_favicon_label_reaches_every_listing(self) -> None:
+        """An icon is metadata on the same row and is returned beside the emoji."""
+        icon = FAVICON
+        self.session.set_icon("notes", icon)
+        self.session.set_icon("notes/a.md", icon)
+        self.assertEqual(self._entry("/", "notes")["icon"], icon)
+        self.assertEqual(self._entry("notes", "a.md")["icon"], icon)
+        data = self.session.digest("notes", depth=1)
+        self.assertEqual(data["icon"], icon)
+        child = next(item for item in data["entries"] if item["name"] == "a.md")
+        self.assertEqual(child["icon"], icon)
+        hits = self.session.search_filenames("a.md")
+        self.assertEqual(hits[0]["icon"], icon)
+
+    def test_clearing_and_validating_a_favicon(self) -> None:
+        """``None`` clears it; a non-image or oversized value is refused."""
+        self.session.set_icon("notes", FAVICON)
+        self.session.set_icon("notes", None)
+        self.assertIsNone(self._entry("/", "notes")["icon"])
+        with self.assertRaises(BadRequest):
+            self.session.set_icon("notes", "not-an-image")
+        with self.assertRaises(BadRequest):
+            self.session.set_icon("notes", "data:image/png;base64," + "A" * (200 * 1024))
+
+    def test_favicon_survives_a_move_and_a_rewrite(self) -> None:
+        """The label is on the path, exactly like the emoji."""
+        self.session.set_icon("notes/a.md", FAVICON)
+        self.session.move("notes/a.md", "notes/b.md")
+        self.assertEqual(self._entry("notes", "b.md")["icon"], FAVICON)
+        self.session.write_file("notes/b.md", b"# b\n\nmore\n")
+        self.assertEqual(self._entry("notes", "b.md")["icon"], FAVICON)
 
     def test_label_and_folder_note_are_independent(self) -> None:
         """The note and the emoji are two separate fields on the same row."""

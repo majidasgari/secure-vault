@@ -38,13 +38,15 @@ Never readable without the password:
 
 This matches the original design (§12): *"in locked mode only metadata/names/level are
 visible"*. The plaintext metadata DB exists so that locked-mode listing and filename
-search keep working, which is a deliberate, documented trade-off.
+search keep working, which is a deliberate, documented trade-off. Path labels are metadata
+too: an emoji is a glyph, and a fetched site **favicon** is a small public image data URI
+(≤96 KB) in the same row — public site artwork, never note content.
 
 **The no-plaintext rule:** no file content and no folder-note text may ever be written
 into the vault home outside the encrypted `files/*.enc` blobs, `secure.store` and
 `semantic.db`. The
 only plaintext files in the vault home are `.vault-meta.json` (KDF params + canary) and
-`meta.sqlite` (names/levels/tags/log). The test suite enforces this by scanning the whole
+`meta.sqlite` (names/levels/tags/log/labels). The test suite enforces this by scanning the whole
 vault home for known plaintext markers after writes.
 
 ## 3. Sensitivity matrix (the policy boundary)
@@ -55,17 +57,21 @@ vault home for known plaintext markers after writes.
 | level | see name (any source) | MCP read content | UI read content | content search | MCP request-open | UI viewer |
 |---|---|---|---|---|---|---|
 | `normal` | yes | **yes** | yes (no confirmation) | yes | yes | the app's page (rendered + editor) |
-| `secret` | yes (+ label) | **no** | **only after an explicit approval** | no | **no** | native viewer (desktop shell) / plain-text modal (standalone web) |
-| `secretfile` | yes (+ label) | **no** | **only after an explicit approval** | no | **yes** (`request_open_secret`; the user sees it, the agent never does) | native viewer (desktop shell) / plain-text modal (standalone web) |
+| `secret` | yes (+ label) | **no** | **only after an explicit approval** | no | **no** | secret viewer page (desktop shell) / plain-text modal (standalone web) |
+| `secretfile` | yes (+ label) | **no** | **only after an explicit approval** | no | **yes** (`request_open_secret`; the user sees it, the agent never does) | secret viewer page (desktop shell) / plain-text modal (standalone web) |
 
 The desktop shell hosts the web page in-process, so its own rule is stricter than the table's
 minimum: `vault.read_file`/`vault.read_secret` answer `native_only` for **both** secret levels
-(`LocalAPI.native_secret_levels`), and the page asks the shell to show the native viewer. A page
-script therefore cannot obtain secret text at all, with or without an approval. The page also
-runs in an off-the-record profile (no HTTP cache, no persistent cookies) and every request
-outside `vault://`, `data:`, `blob:` and `about:` is blocked by a `QWebEngineUrlRequestInterceptor`.
-There is no HTTP listener and no token in this mode: the QWebChannel bridge is reachable only
-from the document the app loaded.
+(`LocalAPI.native_secret_levels`), and the shell opens a **separate viewer document** for them.
+A script in the main page therefore cannot obtain secret text at all, with or without an
+approval. The viewer (`vault/shell/viewerwindow.py` + `webui/viewer.html`) is a second
+off-the-record profile: it receives only the one entry the user just opened, renders no note
+markup, loads no note list, and every request outside `file:`, `data:`, `blob:` and `about:` is
+blocked. The main page, the settings page and the viewer never share a document, so an XSS in a
+note cannot read a password. The page profile also runs off-the-record (no HTTP cache, no
+persistent cookies) and every request outside `vault://`, `data:`, `blob:` and `about:` is
+blocked by a `QWebEngineUrlRequestInterceptor`. There is no HTTP listener and no token in this
+mode: the QWebChannel bridge is reachable only from the document the app loaded.
 
 An approval is the desktop app's own dialog (`SecretRequestDialog`) — or, when no desktop app is
 attached at all, the browser's equivalent modal. It releases that one path for a short window

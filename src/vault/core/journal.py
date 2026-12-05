@@ -31,7 +31,7 @@ from ..util import normalize_logical_path, now_ms
 CONFLICTING_KINDS = frozenset({"put", "delete", "rename"})
 
 #: Every kind this version can write and apply.
-OP_KINDS = CONFLICTING_KINDS | {"tag", "emoji", "level", "note", "learning"}
+OP_KINDS = CONFLICTING_KINDS | {"tag", "emoji", "icon", "level", "note", "learning"}
 
 #: Suffix used by the "keep both" answer, in the vault's own language.
 COPY_SUFFIX = "نسخهٔ ۲"
@@ -260,7 +260,7 @@ def _apply_one(index: Any, op: dict[str, Any], handler: Any = None) -> str:
                     return conflict_record(index, op, int(tomb))
         return _apply_put(index, op, path)
 
-    if kind in ("tag", "emoji", "level", "note", "learning"):
+    if kind in ("tag", "emoji", "icon", "level", "note", "learning"):
         # Metadata: deterministic last-writer-wins in the caller's canonical order, reported not asked.
         return _apply_metadata(index, op, path)
 
@@ -327,6 +327,8 @@ def _apply_metadata(index: Any, op: dict[str, Any], path: str) -> str:
         index.set_sensitivity(path, str(payload.get("sensitivity", "normal")))
     elif kind == "emoji":
         index.set_emoji(path, payload.get("emoji"))
+    elif kind == "icon":
+        index.set_icon(path, payload.get("icon"))
     elif kind == "tag":
         index.set_tags(path, [str(tag) for tag in payload.get("tags", [])])
     # ``note`` and ``learning`` are applied by the layer that owns those stores (phase 3).

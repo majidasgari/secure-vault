@@ -10,7 +10,7 @@ Two deliberate differences from the standalone server:
 
 * the transport source is ``shell`` (the log must not claim a browser was involved);
 * ``secret``/``secretfile`` content is refused outright (``native_only``): the desktop shows it
-  in the native viewer, so those bytes never enter a web engine.
+  in a dedicated viewer document, so those bytes never enter the SPA this API serves.
 """
 
 from __future__ import annotations

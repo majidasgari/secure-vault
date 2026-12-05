@@ -289,6 +289,10 @@ class VaultApplication(QObject):
         self.activity = ActivityFeed()
         self.hub = DataHub()
         self.window: MainWindow | None = None
+        #: The shell's HTML secret viewer (kept alive so re-opening reuses its web view).
+        self.shell_viewer: Any = None
+        #: The shell's HTML settings page (same reason).
+        self.shell_settings: Any = None
         self.unlock_screen: UnlockScreen | None = None
         #: Last quick-unlock state read for the unlock screen (sensor + record).
         self.quick_unlock_state: dict[str, Any] = {}
@@ -1047,6 +1051,7 @@ class VaultApplication(QObject):
                 push({"event": "lock", "locked": True})
         if self._external is not None:
             self._external.close_all()          # never leave a decrypted copy behind
+        self._hide_shell_panels()
         self.show_unlock(auto_scan=auto_scan)
         self._sync_editor_web()
 
@@ -1260,10 +1265,10 @@ class VaultApplication(QObject):
     def open_from_shell(self, path: str) -> str:
         """Open ``path`` for the embedded page and say who shows it.
 
-        Returns ``"native"`` when the shell handled it (secret levels and pictures: the native
-        viewer, exactly as in ``--classic``), ``"page"`` when the page should render it, and
+        Returns ``"native"`` when the shell handled it (secret levels and pictures: the secret
+        viewer page or the native image viewer), ``"page"`` when the page should render it, and
         ``"error"`` when the path is unknown. The page's own click flow asks this before reading,
-        which is what keeps ``secret``/``secretfile`` bytes out of the web engine.
+        which is what keeps ``secret``/``secretfile`` bytes out of the main document.
         """
         api = self._api(path)
         try:
@@ -1297,15 +1302,59 @@ class VaultApplication(QObject):
                 self._log_secretfile(api)
             return "native"
         if level != "normal":
-            # Both secret levels are shown by the native viewer here, never in the page.
+            # Both secret levels are shown by the shell's own page here, never in the main SPA.
             if not self._confirm(level, api):
                 return "native"
             content = self.read(api)
-            viewer.open_viewer(self.window, api, content, tray=self.tray, controller=self)
+            if not self.show_secret_viewer(api, content):
+                return "native"
             self._log_secretfile(api)
             return "native"
         self.window.open_page(api)
         return "page"
+
+    def show_secret_viewer(self, path: str, text: str) -> bool:
+        """Show one secret entry in the shell's HTML viewer (one window, reused)."""
+        from ..shell.viewerwindow import ViewerWindow
+
+        if self.shell_viewer is None:
+            self.shell_viewer = ViewerWindow(self, self.window, tray=self.tray)
+        return bool(self.shell_viewer.show_entry(path, text))
+
+    def _hide_shell_panels(self) -> None:
+        """Hide the shell's viewer/settings pages and drop the secret from the viewer DOM.
+
+        A lock must not leave a password page behind the unlock screen. The viewer page is asked
+        to re-render from an empty body before it is hidden, so the value is not just covered by
+        a hidden window.
+        """
+        viewer_window = getattr(self, "shell_viewer", None)
+        if viewer_window is not None:
+            try:
+                viewer_window.bridge.load("", "")
+                viewer_window.run("window.__viewerRefresh && window.__viewerRefresh()")
+                viewer_window.hide()
+            except Exception:  # noqa: BLE001 - a closing web view is not an error
+                pass
+        settings_window = getattr(self, "shell_settings", None)
+        if settings_window is not None:
+            try:
+                settings_window.hide()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _shutdown_shell_panels(self) -> None:
+        """Release the viewer/settings pages before Qt tears the application down."""
+        for name in ("shell_viewer", "shell_settings"):
+            panel = getattr(self, name, None)
+            if panel is None:
+                continue
+            teardown = getattr(panel, "shutdown", None)
+            if callable(teardown):
+                try:
+                    teardown()
+                except Exception:  # noqa: BLE001 - teardown must never block quitting
+                    pass
 
     def _confirm(self, level: str, path: str) -> bool:
         """Ask the user to confirm opening a confidential file."""
@@ -2527,8 +2576,15 @@ class VaultApplication(QObject):
         return True
 
     def open_settings(self) -> None:
-        """Open the settings dialog."""
+        """Open the settings page (the shell) or dialog (``--classic``)."""
         if self.window is None:
+            return
+        if self.ui_mode == "shell":
+            from ..shell.settingswindow import SettingsWindow
+
+            if self.shell_settings is None:
+                self.shell_settings = SettingsWindow(self, self.window)
+            self.shell_settings.show_panel()
             return
         dialog = SettingsDialog(self, self.window)
         dialog.exec()
@@ -2603,10 +2659,15 @@ class VaultApplication(QObject):
         if approved and not from_web:
             try:
                 content = self.read(path)
-                viewer.open_viewer(
-                    self.window, path, content, tray=self.tray, controller=self
-                )
-                self._log_secretfile(path)
+                shown = True
+                if self.ui_mode == "shell":
+                    shown = self.show_secret_viewer(path, content)
+                else:
+                    viewer.open_viewer(
+                        self.window, path, content, tray=self.tray, controller=self
+                    )
+                if shown:
+                    self._log_secretfile(path)
             except VaultError as exc:
                 if self.window is not None:
                     QMessageBox.warning(
@@ -3125,6 +3186,7 @@ class VaultApplication(QObject):
                     pass
         if self.window is not None:
             self.window.set_quitting(True)
+            self._shutdown_shell_panels()
             teardown = getattr(self.window, "shutdown", None)
             if callable(teardown):
                 try:
