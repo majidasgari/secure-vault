@@ -78,16 +78,48 @@ Convenience endpoints:
 Files: `index.html`, `app.js`, `styles.css`, `icons.svg` (inline symbols), all plain ES2020 in
 one script (no imports), ~1500 lines max — it must be readable and maintainable.
 
-**Layout (desktop)**: header (vault name, language switch, lock button, status pill) · left
-column: filter box + folder tree + file list of the selected folder (name, level badge 🔓/🔒/🔑,
-size, mtime) · centre: editor (markdown) with a preview toggle · right column: tabs
-**Search | Log | Settings** · footer/status bar: lock state, file count, agents connected,
-auto-lock countdown.
+**Layout (desktop)**: a **full-height sidebar** (navigation) and, beside it, a column of header +
+content + footer. There is **no folder tree**: breadcrumbs are the navigation, and the folder view
+lists its subfolders and notes.
+* **Sidebar** – the app name (and, in the desktop shell without a system title bar, the window
+  buttons), then one entry per place or action, all with an icon: folders, recently opened, tags,
+  search, learning, conflicts, logs, reload, settings, lock, about; a separator; then semantic
+  index now, sync, quit. The entry matching the current view is marked (a note belongs to the
+  folders entry, a tag listing to tags). The entries whose work needs the process (settings, log,
+  conflicts, lock, about, semantic, sync, quit) are native actions through the bridge. Below
+  900 px the sidebar is a drawer opened by the header's ☰.
+* **Header** – two buttons only (theme, settings), plus that ☰ on a phone. The **preview sidebar**
+  toggle lives in the status bar: the header is not a toolbar any more.
+* **Create** – one `+` button in the folder view's own row, beside «پوشه جدید», opens the three
+  "new …" entries: a note, a password file, a bank card (there is no floating button). The two
+  entry forms are **page modals** (`promptForm`: labelled two-column grid, reveal + generate beside
+  the password, Enter submits, a required field says so inline); the values go to the shell, which
+  builds the body and writes the file (`native("new_credential"|"new_card")`) — one rule for what an
+  entry looks like, in Python. A new **folder** comes from the neighbouring button, i.e. in the
+  folder that is open (the root included).
+* **Icon sets** – one stroke geometry per icon (`ICONS` in app.js); a set only changes the drawing,
+  so a new set is a CSS rule: **line** (1.7 px), **bold** (2.4 px), **duotone** (closed shapes
+  filled at 20 %). Chosen in Settings → ظاهر, kept in the shell's `ui.json` (`icon_set`, like the
+  sidebar's collapsed state),
+  and re-read when the window regains focus.
+* **Folder view** – breadcrumbs and that button in one row, then the subfolders (with their note
+  counts and row actions) and the notes; double-click or Enter opens a note. A fresh start lands in
+  the first folder, or on the recently-opened page.
+* **Collapsed sidebar** – the panel button in the name row shrinks the column to a 64 px rail of
+  icons (labels become tooltips, a due/conflict count becomes a dot); the same button brings it
+  back. The state is a shell preference (`ui.json`, `preview.sidebarCollapsed`), so it survives a
+  restart the way the page's own storage cannot.
+* **About** – a view of its own (`#/about`): hero (mark, name, tagline), four cards (what it
+  gives you, your data, shortcuts, version/tech) and one footer line. The facts come from
+  `native("about")`; the native `QMessageBox` is only the classic window's.
+* **Logs** – a view of its own (`#/logs`): the last 500 lines of `gui.log` or `daemon.log`, read by
+  the shell (`native("logs")`, the page has no filesystem) and shown monospace, LTR, scrolled to
+  the end. **Conflicts** stays a native dialog, but the page asks `vault.conflicts` first and says
+  «تعارضی باقی نمانده است» when there is nothing to resolve — a tray notification is invisible when
+  notifications are off, and a button that does nothing is a bug.
 
-**Header**: a **recently-opened** page survives restarts and is shown on a fresh start
-(header clock button, `ui.json` via the shell bridge); **Ctrl/Cmd+K** is a Spotlight-style quick
-search. One **منو** dropdown carries the native menu (the Qt menu bar is hidden); the
-search box is a sidebar tab (`پوشهها` / `برچسبها` / `جستجو`), not a header field.
+**Keyboard**: **Ctrl/Cmd+K** is a Spotlight-style quick search; Ctrl+F or `/` open the search
+view; the recently-opened list survives restarts (`ui.json` via the shell bridge).
 
 **List views (desktop, ≥ 1100 px)**: a third column, the **preview sidebar** (`#panel-right`),
 renders the row the arrow keys land on — markdown for a note, the picture for an image, a lock
@@ -99,17 +131,17 @@ levels), a note's `.md` suffix is hidden, and an image row shows a lazy thumbnai
 (`vault.references`, UI-only) with a button per note that opens it. Dates follow a calendar
 switch in the settings dialog: **شمسی** (default for `fa`, `gregorianToJalali()`, no dependency) or
 **میلادی**, remembered per machine.
-**Mobile (≤ 760 px)**: single column; the tree/log/search become full-screen panels that slide
-over; the toolbar collapses to icons; tap targets ≥ 40 px. Persian-first typography (Vazirmatn,
+**Mobile (≤ 760 px)**: single column; the sidebar becomes a drawer with a dimmed backdrop,
+the header keeps ☰ + theme + settings, the preview column is hidden; tap targets ≥ 40 px. Persian-first typography (Vazirmatn,
 `dir="rtl"` on `<html>` for `fa`, 16 px base, generous line-height).
 
 **Features that must work** (this is the "comfortable to use" bar):
 
 1. **Unlock screen** — token field (pre-filled from the URL fragment/cookie when possible) and
    master password; Enter submits; inline error text; lockout countdown shown when throttled.
-2. **Browse** — lazy folder tree, file list with the filter box (instant), breadcrumbs,
-   double-click to open, right-click context menu (open, open in plain viewer for
-   secretfile, rename, delete, copy path, set level, tags).
+2. **Browse** — folders are walked by breadcrumbs and the folder view (no tree), with a filter
+   box for the listing, double-click to open, right-click context menu (open, open in plain viewer
+   for secretfile, rename, delete, copy path, set level, tags).
 3. **Edit** — load a file, edit as text, live markdown preview (rendered client-side with a
    small built-in renderer: headings, lists, links, code fences, tables, blockquotes,
    images via `/api/blob`), `Ctrl/Cmd+S` saves, dirty indicator, unsaved-changes guard on

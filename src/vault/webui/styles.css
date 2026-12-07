@@ -980,7 +980,7 @@ input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
 
 .layout {
   display: grid;
-  grid-template-columns: var(--sidebar) minmax(0, 1fr) var(--preview-width, clamp(280px, 24vw, 400px));
+  grid-template-columns: minmax(0, 1fr) var(--preview-width, clamp(280px, 24vw, 400px));
   gap: 1px; background: var(--border); flex: 1 1 auto; min-height: 0;
 }
 /* The preview column exists only while the sidebar is shown for a list view. Zeroing the track
@@ -989,7 +989,7 @@ input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
 .layout.preview-off { --preview-width: 0px; }
 .layout.preview-collapsed #panel-right,
 .layout.preview-off #panel-right { display: none; }
-#app-view { display: flex; flex-direction: column; height: 100dvh; }
+#app-view { display: block; height: 100dvh; overflow: hidden; }
 .panel { background: var(--bg); overflow: auto; padding: 10px; min-width: 0; }
 .panel-left, .panel-center, .panel-right { display: flex; flex-direction: column; gap: 8px; }
 
@@ -1111,8 +1111,10 @@ input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
    renderMarkdown writes the `dir` attribute on every block; these rules turn it into alignment and
    move the list markers. `unicode-bidi: plaintext` must never be added here — it would override
    `dir` and take the direction from the first strong character again. */
-#preview [dir="rtl"], #note-body [dir="rtl"], #note-title[dir="rtl"] { direction: rtl; text-align: right; }
-#preview [dir="ltr"], #note-body [dir="ltr"], #note-title[dir="ltr"] { direction: ltr; text-align: left; }
+#preview [dir="rtl"], #note-body [dir="rtl"], #note-title[dir="rtl"],
+.excerpt-text [dir="rtl"] { direction: rtl; text-align: right; }
+#preview [dir="ltr"], #note-body [dir="ltr"], #note-title[dir="ltr"],
+.excerpt-text [dir="ltr"] { direction: ltr; text-align: left; }
 #preview ul[dir="rtl"], #note-body ul[dir="rtl"],
 #preview ol[dir="rtl"], #note-body ol[dir="rtl"] { padding-left: 0; padding-right: 1.5em; }
 #preview ul[dir="ltr"], #note-body ul[dir="ltr"],
@@ -1300,8 +1302,40 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
   border-top: 1px solid var(--border); padding-top: 8px;
 }
 .panel-note .note-input { flex: 1 1 auto; min-height: 56px; resize: none; }
-/* The same visual editor the notes use, sized to the pane. */
-.note-visual { flex: 1 1 auto; min-height: 56px; overflow: auto; }
+/* The same visual editor the notes use, sized to the pane. The vendored theme maps the Crepe
+   tokens for `#visual-editor` only, so the pane kept Crepe's white default and read as an empty
+   white box in a dark window: the same mapping, scoped to the pane. */
+#note-visual .milkdown {
+  /* Crepe paints its own surface, not only the token: both are set here. */
+  background: var(--panel); color: var(--text);
+  --crepe-color-background: var(--panel);
+  --crepe-color-on-background: var(--text);
+  --crepe-color-surface: var(--panel2);
+  --crepe-color-surface-low: var(--panel);
+  --crepe-color-on-surface: var(--text);
+  --crepe-color-on-surface-variant: var(--muted);
+  --crepe-color-outline: var(--border);
+  --crepe-color-primary: var(--accent);
+  --crepe-color-secondary: var(--panel2);
+  --crepe-color-on-secondary: var(--text);
+  --crepe-color-inverse: var(--text);
+  --crepe-color-on-inverse: var(--bg);
+  --crepe-color-inline-code: var(--accent);
+  --crepe-color-error: var(--danger);
+  --crepe-color-hover: var(--panel2);
+  --crepe-color-selected: var(--note);
+  --crepe-color-inline-area: var(--panel2);
+  --crepe-font-default: inherit;
+  --crepe-font-title: inherit;
+  --crepe-font-code: ui-monospace, "Vazirmatn", monospace;
+  --crepe-base-font-size: 1rem;
+  --crepe-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --crepe-shadow-2: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+.note-visual {
+  flex: 1 1 auto; min-height: 56px; overflow: auto;
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+}
 .note-visual .milkdown { min-height: 48px; }
 /* Crepe's theme pads the page for a full-width editor (60px/120px); in the narrow pane that
    leaves a 50px column where every word breaks. The note pane gets a compact padding. */
@@ -1445,28 +1479,12 @@ body.resizing-rows, body.resizing-rows * { cursor: row-resize !important; user-s
 .sidebar-pin svg { width: 16px; height: 16px; display: block; }
 .sidebar-pin:hover { color: var(--text); border-color: var(--border); background: var(--panel2); }
 .sidebar-pin.active { color: var(--accent); }
-/* The floating sidebar is out of flow: the grid keeps two tracks (centre + preview). A third
-   0-width track shifted the centre into it and handed the whole window to the preview. */
-.layout.sidebar-unpinned { grid-template-columns: minmax(0, 1fr) var(--preview-width, clamp(280px, 24vw, 400px)); }
-.layout.sidebar-unpinned #panel-left {
-  position: fixed; top: 0; bottom: 0; inset-inline-start: 0; width: var(--sidebar, 320px);
-  z-index: 46; padding: 12px; box-shadow: 0 0 0 1px var(--border), 0 18px 40px rgba(0, 0, 0, 0.3);
-  transform: translateX(-105%); transition: transform 0.18s ease;
-}
-[dir="rtl"] .layout.sidebar-unpinned #panel-left { transform: translateX(105%); }
-.layout.sidebar-unpinned #panel-left.open { transform: translateX(0); }
-body.sidebar-unpinned .app-header .mobile-only { display: inline-flex; }
-/* On a phone the sidebar is a drawer anyway: no pinning there. */
-@media (max-width: 860px) {
-  .layout.sidebar-unpinned { grid-template-columns: 1fr; }
-  #btn-pin-sidebar { display: none; }
-}
 /* The preview's own pin, the sidebar's model applied to the third column: unpinned it floats
    over the centre (the grid drops its track, so the page gets the width) and a click outside
    puts it away. Wide windows only — the column does not exist below 1100px. */
 @media (min-width: 1101px) {
-  .layout.preview-unpinned { grid-template-columns: var(--sidebar) minmax(0, 1fr); }
-  .layout.sidebar-unpinned.preview-unpinned { grid-template-columns: minmax(0, 1fr); }
+  /* One track: the floating preview is out of flow, so the centre keeps the whole width. */
+  .layout.preview-unpinned { grid-template-columns: minmax(0, 1fr); }
   .layout.preview-unpinned #panel-right {
     position: fixed; top: 0; bottom: 0; inset-inline-end: 0; z-index: 36;
     width: var(--preview-width, clamp(280px, 24vw, 400px));
@@ -1553,9 +1571,12 @@ body.sidebar-unpinned .app-header .mobile-only { display: inline-flex; }
   border: 1px solid var(--border); border-radius: 10px; background: var(--panel);
 }
 .excerpt-text {
-  margin: 0; font-size: 0.95rem; line-height: 1.9; white-space: pre-wrap;
-  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+  /* Four lines of a passage, whatever it is made of: `-webkit-line-clamp` needs a text node stream
+     and collapses a rendered markdown block, so the cap is a plain height (4 × the line box). */
+  margin: 0; font-size: 0.95rem; line-height: 1.9; max-height: 7.6em; overflow: hidden;
 }
+.excerpt-text > :first-child { margin-top: 0; }
+.excerpt-text > :last-child { margin-bottom: 0; }
 .excerpt-source { margin: 6px 0 0; font-size: 0.8rem; color: var(--muted); }
 .excerpt-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 .excerpt-actions button { min-height: 30px; padding: 4px 10px; font-size: 0.85rem; }
@@ -1613,7 +1634,7 @@ img.image-zoom { cursor: zoom-in; }
 /* A narrow window has no room for three columns: the preview is a wide-screen convenience,
    and the header toggle is hidden with it (nothing to toggle). */
 @media (max-width: 1100px) {
-  .layout { grid-template-columns: var(--sidebar) minmax(0, 1fr); }
+  .layout { grid-template-columns: minmax(0, 1fr); }
   #panel-right { display: none; }
   #btn-preview { display: none; }
 }
@@ -1814,19 +1835,12 @@ img.image-zoom { cursor: zoom-in; }
 .app-menu-group { display: flex; flex-direction: column; gap: 2px; }
 .app-menu-group + .app-menu-group { border-top: 1px solid var(--border); padding-top: 6px; }
 .app-menu button, .new-menu button {
-  width: 100%; text-align: start; justify-content: flex-start; min-height: 34px; border-color: transparent;
-  background: transparent;
+  width: 100%; text-align: start; justify-content: flex-start; min-height: 34px;
+  border: 1px solid transparent; border-radius: 8px; color: var(--text); background: transparent;
+  font: inherit; cursor: pointer;
 }
 .app-menu button:hover, .new-menu button:hover { background: var(--panel2); border-color: var(--border); }
 .app-menu button.danger { color: var(--danger); }
-.new-bar { position: relative; flex: 0 0 auto; }
-.new-open { width: 100%; min-height: 36px; }
-.new-menu {
-  position: absolute; z-index: 70; inset-inline-start: 0; bottom: calc(100% + 6px);
-  min-width: 100%; padding: 6px; display: flex; flex-direction: column; gap: 2px;
-  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.3);
-}
 .side-search { display: flex; flex-direction: column; gap: 8px; }
 .side-search .kind-select { width: 100%; min-height: 34px; }
 .side-search input { width: 100%; min-height: 36px; }
@@ -2007,7 +2021,8 @@ button.primary.danger { background: var(--panel2); }
   /* Only the open note reaches paper: no header, tree, status bar, action buttons, note editors,
      the note's path (Max's call: the breadcrumb is navigation, not part of the document), tag chips,
      source link, modals or the other view panes. */
-  .app-header, .statusbar, .panel-left, .stale-banner, .sync-progress, #mobile-backdrop,
+  .app-header, .statusbar, .sidebar, .panel-left, .stale-banner, .sync-progress,
+  #mobile-backdrop,
   .note-actions, .format-toolbar, .editor-toolbar, .note-label, .note-input, #note-crumbs,
   #note-tags, #panel-right,
   #note-source, #modal-root, #toast-root, #busy-overlay, .row-action, .code-head,
@@ -2050,3 +2065,236 @@ button.primary.danger { background: var(--panel2); }
 
   @page { margin: 14mm 12mm; }
 }
+
+/* ------------------------------------------------- desktop shell: the window */
+/* Inside the desktop shell with the system title bar off (the default; Settings → General turns
+   it back on, and a browser never gets the class), the page IS the window: it rounds and clips
+   itself, paints a hairline ring and carries the window buttons. Screen only — print must stay a
+   plain white page. */
+.win-controls { display: none; }
+@media screen {
+  html.frameless, html.frameless body { background: transparent; }
+  /* The radius cannot live on body: Chromium propagates body's overflow and background to the
+     canvas, so a rounded body still paints square corners. The two top-level views are clipped
+     instead — that is what makes the page the window. */
+  html.frameless .view,
+  html.frameless .modal-backdrop,
+  html.frameless .busy-overlay,
+  html.frameless .mobile-backdrop,
+  html.frameless .spotlight {
+    border-radius: var(--window-radius, 12px);
+    overflow: hidden;
+  }
+  /* A frameless window on a light desktop has no edge at all: one hairline ring above every
+     layer (pointer-transparent, so nothing below it stops working). */
+  html.frameless body::after {
+    content: ""; position: fixed; inset: 0; z-index: 9999; pointer-events: none;
+    border: 1px solid var(--border); border-radius: var(--window-radius, 12px);
+  }
+  /* Maximized: the window is the screen, so neither the radius nor the ring belongs there. */
+  html.frameless.maximized body::after { border: 0; }
+  html.frameless #win-controls {
+    display: flex; align-items: center; gap: 2px;
+    margin-inline-start: 8px; padding-inline-start: 8px; border-inline-start: 1px solid var(--border);
+  }
+  html.frameless .win-btn {
+    padding-inline: 10px; border-radius: 6px; user-select: none;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  /* Drawn, not typed: a text glyph sat on its own baseline and the dash read as "--". */
+  .win-btn svg {
+    width: 15px; height: 15px; display: block; fill: none; stroke: currentColor;
+    stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+  }
+  .win-btn .win-ic-restore { display: none; }
+  html.maximized .win-btn .win-ic-max { display: none; }
+  html.maximized .win-btn .win-ic-restore { display: block; }
+  html.frameless .win-btn--close:hover { background: var(--danger); border-color: var(--danger); color: #fff; }
+  /* The header and the login backdrop are the drag strip, so they must not start a text selection. */
+  html.frameless [data-window-drag] { user-select: none; }
+}
+
+/* ---------------------------------------------------------- shell & sidebar */
+/* The navigation is a full-height column of its own; the header starts beside it, so the header
+   keeps two buttons (theme, settings) and everything else lives here. */
+.shell {
+  /* One bounded row: without it a tall view (the log) stretches the row — and the sidebar with it. */
+  display: grid; grid-template-columns: var(--sidebar) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr); height: 100dvh; overflow: hidden;
+}
+.shell-main { display: flex; flex-direction: column; min-width: 0; height: 100%; }
+.sidebar {
+  display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow: auto;
+  padding: 8px 8px 12px; background: var(--panel); border-inline-end: 1px solid var(--border);
+}
+.sidebar-top { display: flex; align-items: center; gap: 6px; padding: 4px 4px 10px; }
+.sidebar-top .brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; min-width: 0; }
+.sidebar-top .brand-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The collapse toggle sits at the far end of the name row, like the panel button in the portal. */
+.sidebar-top .nav-toggle {
+  margin-inline-start: auto; flex: 0 0 auto; display: inline-flex; align-items: center;
+  justify-content: center; width: 28px; height: 28px; padding: 0; background: transparent;
+  border: 1px solid transparent; border-radius: 6px; color: var(--muted); cursor: pointer;
+}
+.sidebar-top .nav-toggle:hover { color: var(--text); border-color: var(--border); background: var(--panel2); }
+.sidebar-top .brand-mark svg { width: 20px; height: 20px; color: var(--accent); }
+
+.nav { display: flex; flex-direction: column; gap: 2px; }
+/* The last group (semantic index / sync / quit) belongs to the bottom of the column: the auto
+   top margin on the separator is what pushes it down (`.nav-sep` below). */
+
+.nav-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px;
+  padding: 7px 10px; background: transparent; border: 1px solid transparent; border-radius: 8px;
+  color: var(--text); font: inherit; text-align: start; cursor: pointer;
+}
+.nav-item:hover { background: var(--panel2); }
+.nav-item.active { background: var(--panel2); border-color: var(--border); color: var(--accent); }
+.nav-item--danger:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 16%, transparent); }
+.nav-count {
+  margin-inline-start: auto; min-width: 20px; padding: 0 6px; border-radius: 10px;
+  background: var(--panel2); color: var(--muted); font-size: 0.75rem; line-height: 20px; text-align: center;
+}
+.nav-item.active .nav-count { background: var(--panel); }
+.nav-sep { height: 1px; margin: auto 6px 8px; background: var(--border); }
+.nav-ic { display: inline-flex; flex: 0 0 auto; }
+.nav-ic svg { width: 18px; height: 18px; display: block; }
+
+/* Icon sets: the same geometry, three ways of drawing it (Settings → ظاهر). */
+.nav-ic svg { fill: none; stroke: currentColor; stroke-width: var(--ic-stroke, 1.7);
+  stroke-linecap: round; stroke-linejoin: round; }
+html.icons-bold { --ic-stroke: 2.4; }
+html.icons-duotone .nav-ic svg .f { fill: currentColor; fill-opacity: 0.2; }
+
+/* The three "new …" entries: one button in the header, its menu under it. */
+.new-menu-wrap { position: relative; display: inline-flex; }
+.new-menu {
+  position: absolute; inset-block-start: calc(100% + 6px); inset-inline-end: 0; z-index: 60;
+  min-width: 220px;
+  display: flex; flex-direction: column; gap: 2px; padding: 6px; background: var(--panel);
+  border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+}
+.new-menu[hidden] { display: none; }
+.new-menu button {
+  display: flex; align-items: center; gap: 10px; min-width: 208px; padding: 8px 12px;
+  background: transparent; border: none; border-radius: 8px; color: var(--text);
+  font: inherit; text-align: start; cursor: pointer;
+}
+.new-menu button:hover { background: var(--panel2); }
+
+/* The folder view is the navigation now: crumbs plus one "new folder" button in that row. */
+.view-head { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--border); }
+.view-head #folder-crumbs { flex: 1 1 auto; border-bottom: none; margin: 0; }
+.new-folder-btn {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; min-height: 32px;
+  padding: 4px 10px; background: var(--panel2); border: 1px solid var(--border);
+  border-radius: 8px; color: var(--text); font: inherit; font-size: 0.85rem; cursor: pointer;
+}
+.new-folder-btn:hover { border-color: var(--accent); color: var(--accent); }
+#view-tags .tag-search { margin-top: 2px; }
+#view-search .side-search { flex-wrap: wrap; }
+.foot-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 24px;
+  padding: 0; background: transparent; border: 1px solid transparent; border-radius: 6px;
+  color: var(--muted); cursor: pointer;
+}
+.foot-btn:hover { color: var(--text); border-color: var(--border); }
+.foot-btn.active { color: var(--accent); }
+
+/* The phone turns the sidebar into a drawer: the hamburger in the header opens it. */
+@media (max-width: 900px) {
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .app-header .mobile-only { display: inline-flex; }
+  .sidebar {
+    position: fixed; inset-block: 0; inset-inline-start: 0; width: min(84vw, 300px); z-index: 46;
+    transform: translateX(-105%); transition: transform 0.18s ease;
+    box-shadow: 0 0 0 1px var(--border), 0 18px 40px rgba(0, 0, 0, 0.45);
+  }
+  [dir="rtl"] .sidebar { transform: translateX(105%); }
+  body.nav-open .sidebar { transform: translateX(0); }
+  body.nav-open #mobile-backdrop { display: block; }
+}
+
+/* Collapsed: a rail of icons (the toggle in its header brings the labels back). */
+.shell.nav-collapsed { grid-template-columns: 64px minmax(0, 1fr); }
+.shell.nav-collapsed .sidebar { padding-inline: 6px; }
+.shell.nav-collapsed .sidebar-top { padding-inline: 0; justify-content: center; }
+.shell.nav-collapsed .sidebar-top .brand { justify-content: center; }
+.shell.nav-collapsed .brand-name,
+.shell.nav-collapsed .nav-item > span:not(.nav-ic):not(.nav-count) { display: none; }
+.shell.nav-collapsed .sidebar-top .brand { display: none; }
+.shell.nav-collapsed .sidebar-top .nav-toggle { margin-inline-start: 0; }
+.shell.nav-collapsed .nav-item { position: relative; justify-content: center; padding-inline: 0; min-height: 38px; }
+.shell.nav-collapsed .nav-count {
+  position: absolute; inset-block-start: 5px; inset-inline-end: 8px;
+  min-width: 0; width: 7px; height: 7px; padding: 0; border-radius: 50%;
+  background: var(--accent); color: transparent; font-size: 0; line-height: 0;
+}
+.shell.nav-collapsed .nav-sep { margin-inline: 4px; }
+
+/* The log view: monospace, left-to-right, scrolled to the end (newest line). */
+#view-logs { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+#view-logs .view-head { border-bottom: none; }
+.log-text {
+  flex: 1 1 0; margin: 0; min-height: 120px; padding: 10px 12px; min-height: 0; overflow: auto;
+  background: var(--code); border: 1px solid var(--border); border-radius: var(--radius);
+  font-family: ui-monospace, "JetBrains Mono", monospace; font-size: 0.8rem; line-height: 1.6;
+  white-space: pre-wrap; word-break: break-word; color: var(--text);
+}
+
+
+/* ------------------------------------------------------------ about page */
+.about { gap: 12px; }
+.about-hero {
+  display: flex; align-items: center; gap: 14px; padding: 16px 18px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.about-mark svg { width: 44px; height: 44px; color: var(--accent); }
+.about-hero h1 { margin: 0; font-size: 1.4rem; }
+.about-tagline { margin: 4px 0 0; color: var(--muted); font-size: 0.92rem; }
+.about-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 820px) { .about-grid { grid-template-columns: minmax(0, 1fr); } }
+.about-card {
+  padding: 14px 16px; background: var(--panel); border: 1px solid var(--border);
+  border-radius: var(--radius); min-width: 0;
+}
+.about-card h2 { margin: 0 0 8px; font-size: 0.95rem; color: var(--accent); }
+.about-card p { margin: 0; color: var(--text); font-size: 0.9rem; line-height: 1.9; }
+.about-keys { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.about-keys li { display: flex; align-items: center; gap: 4px; font-size: 0.88rem; }
+.about-keys span { margin-inline-start: 6px; color: var(--muted); }
+.about-keys kbd {
+  font-family: ui-monospace, monospace; font-size: 0.75rem; padding: 1px 6px;
+  border: 1px solid var(--border); border-radius: 5px; background: var(--panel2); color: var(--text);
+}
+.about-tech { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; margin: 0; font-size: 0.88rem; }
+.about-tech dt { color: var(--muted); }
+.about-tech dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.about-foot { margin: 0; font-size: 0.85rem; }
+
+/* ------------------------------------------------- new entry form (modal) */
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin-bottom: 4px; }
+.field-row { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field-row--wide { grid-column: 1 / -1; }
+.field-label { font-size: 0.82rem; color: var(--muted); }
+.field-label.required::after { content: " *"; color: var(--danger); }
+.field-line { display: flex; gap: 6px; min-width: 0; }
+.field-line input, .field-line textarea { flex: 1 1 auto; min-width: 0; }
+.field-action {
+  flex: 0 0 auto; padding: 0 9px; font-size: 0.78rem; white-space: nowrap; cursor: pointer;
+  background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; color: var(--text);
+}
+.field-action:hover { border-color: var(--accent); color: var(--accent); }
+@media (max-width: 700px) {
+  .form-grid { grid-template-columns: 1fr; }
+}
+
+/* --------------------------------------------------------------- settings */
+/* The settings form is settings.html's shell, injected into this page on the first visit (its own
+   stylesheet scopes everything under `.settings-body`), so it reads as a page of the app. */
+.settings-view { flex: 1 1 auto; min-height: 0; padding: 0; overflow: hidden; }
+#settings-host.settings-body {
+  height: 100%; border-radius: var(--radius); overflow: hidden;
+}
+/* The page was written for a window of its own: in the app it fills the pane, not the screen. */
+#settings-host .settings-shell { height: 100%; }

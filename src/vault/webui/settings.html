@@ -112,6 +112,10 @@
               <label for="set-font" data-label="settings.font"></label>
               <select id="set-font"></select>
             </div>
+            <div class="setting-row">
+              <label for="set-icons" data-label="settings.icon_set"></label>
+              <select id="set-icons"></select>
+            </div>
           </div>
           <div class="setting-row setting-row--wide">
             <label for="set-home" data-label="settings.vault_home"></label>
@@ -129,6 +133,12 @@
               <label class="check-line" for="set-minimized">
                 <input id="set-minimized" type="checkbox">
                 <span data-label="settings.start_minimized"></span>
+              </label>
+            </div>
+            <div class="setting-row setting-row--check">
+              <label class="check-line" for="set-frameless">
+                <input id="set-frameless" type="checkbox">
+                <span data-label="settings.frameless"></span>
               </label>
             </div>
           </div>
@@ -308,7 +318,7 @@
           <div class="status-card">
             <p><span data-label="settings.fingerprint_status"></span>: <strong id="fingerprint-status"></strong></p>
             <p class="hint"><span data-label="settings.fingerprint_device"></span>: <span id="fingerprint-device"></span></p>
-            <p class="hint" id="fingerprint-hint"></p>
+            <p class="hint" id="settings-fingerprint-hint"></p>
           </div>
           <div class="button-row">
             <button type="button" class="ghost-btn" id="fingerprint-enable" data-label="settings.fingerprint_enable"></button>

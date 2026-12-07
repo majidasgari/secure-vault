@@ -24,6 +24,21 @@
 
   function tr(key) { return strings[key] || ""; }
 
+  /* The icon set is a UI preference (ui.json, like the theme): the snapshot carries the current
+     value and the payload writes it back. Nothing here touches the vault. */
+  function setupIconSet() {
+    var select = $("set-icons");
+    if (!select) { return; }
+    select.textContent = "";
+    [["line", "icons.line"], ["bold", "icons.bold"], ["duotone", "icons.duotone"]].forEach(function (pair) {
+      var option = document.createElement("option");
+      option.value = pair[0];
+      option.dataset.label = pair[1];
+      option.textContent = tr(pair[1]);
+      select.appendChild(option);
+    });
+  }
+
   /* ------------------------------------------------------------------ state */
   function fillSelect(id, options, selected) {
     var select = $(id);
@@ -57,7 +72,8 @@
       document.documentElement.lang = state.lang;
       document.documentElement.dir = state.dir || (state.lang === "en" ? "ltr" : "rtl");
     }
-    document.title = tr("settings.title") || "Secure Vault";
+    //: Hosted in the app, the window's title belongs to the app.
+    if (!window.__settingsBridge) { document.title = tr("settings.title") || "Secure Vault"; }
   }
 
   function applyState(next) {
@@ -78,6 +94,8 @@
       setValue("set-home", data.vault_home || "");
       setValue("set-autolock", data.auto_lock_minutes == null ? 0 : data.auto_lock_minutes);
       setChecked("set-minimized", data.start_minimized);
+      setChecked("set-frameless", data.frameless);
+      if (data.icon_set) { setValue("set-icons", data.icon_set); }
       fillSelect("set-level", data.levels, data.default_sensitivity);
       setText("set-threshold", data.plain_threshold || "");
 
@@ -112,7 +130,7 @@
       var fingerprint = data.fingerprint || {};
       setText("fingerprint-status", fingerprint.status_text || "");
       setText("fingerprint-device", fingerprint.device_text || "");
-      setText("fingerprint-hint", fingerprint.hint_text || "");
+      setText("settings-fingerprint-hint", fingerprint.hint_text || "");
       $("fingerprint-enable").disabled = !fingerprint.available;
       $("fingerprint-test").disabled = !fingerprint.available;
       $("fingerprint-disable").disabled = !fingerprint.enabled;
@@ -218,6 +236,8 @@
       calendar: $("set-calendar").value,
       font: $("set-font").value,
       start_minimized: $("set-minimized").checked,
+      frameless: $("set-frameless").checked,
+      icon_set: $("set-icons").value,
       auto_lock_seconds: Math.max(0, parseInt($("set-autolock").value, 10) || 0) * 60,
       default_sensitivity: $("set-level").value,
       semantic: {
@@ -443,6 +463,10 @@
       if (event.target === $("settings-modal")) { closeModal(false); }
     });
     document.addEventListener("keydown", function (event) {
+      //: Hosted inside the app's page this listener sees the whole document: Ctrl+S belongs to the
+      //: note editor unless the settings form is the visible view.
+      var view = document.getElementById("view-settings");
+      if (view && view.hidden) { return; }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
         save(false);
@@ -452,6 +476,10 @@
 
   /* ------------------------------------------------------------------- boot */
   function connect() {
+    //: Hosted inside the app's own page (the SPA's settings view), the bridge comes from the page —
+    //: the same object settings.html gets over QWebChannel, three promise-returning methods.
+    var host = window.__settingsBridge || null;
+    if (host) { bridge = host; refresh(); return; }
     if (typeof QWebChannel !== "function" || !window.qt || !qt.webChannelTransport) {
       setStatus("no QWebChannel transport", true);
       return;
@@ -464,6 +492,7 @@
   }
 
   window.__settingsRefresh = refresh;
+  setupIconSet();
   wire();
   connect();
 })();

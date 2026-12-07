@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-  <div id="login-view" class="view">
+  <div id="login-view" class="view" data-window-drag>
     <div class="login-scene" aria-hidden="true">
       <span class="login-orb login-orb--a"></span>
       <span class="login-orb login-orb--b"></span>
@@ -143,62 +143,126 @@
   </div>
 
   <div id="app-view" class="view" hidden>
-    <header class="app-header">
+    <div class="shell">
+      <!-- The navigation is the whole app: a full-height sidebar (the header starts beside it),
+           one entry per place and action, and the window buttons at its top in the desktop shell. -->
+      <aside id="app-sidebar" class="sidebar">
+        <div class="sidebar-top" data-window-drag>
+          <span class="brand">
+            <span class="brand-mark nav-ic" data-icon="vault" aria-hidden="true"></span>
+            <span class="brand-name" data-i18n="web.title"></span>
+          </span>
+          <button id="btn-nav-collapse" type="button" class="nav-toggle" data-i18n-title="nav.collapse"
+                  data-i18n-aria="nav.collapse">
+            <span class="nav-ic" data-icon="panel" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <nav class="nav">
+          <button type="button" class="nav-item" data-nav="folders">
+            <span class="nav-ic" data-icon="folder" aria-hidden="true"></span>
+            <span data-i18n="web.tree_heading"></span>
+          </button>
+          <button type="button" class="nav-item" data-nav="recents">
+            <span class="nav-ic" data-icon="clock" aria-hidden="true"></span>
+            <span data-i18n="recents.title"></span>
+          </button>
+          <button type="button" class="nav-item" data-nav="tags">
+            <span class="nav-ic" data-icon="tag" aria-hidden="true"></span>
+            <span data-i18n="web.tags_heading"></span>
+            <span id="tags-tab-count" class="nav-count" hidden></span>
+          </button>
+          <button type="button" class="nav-item" data-nav="search">
+            <span class="nav-ic" data-icon="search" aria-hidden="true"></span>
+            <span data-i18n="web.search"></span>
+          </button>
+          <button type="button" class="nav-item" data-nav="learn">
+            <span class="nav-ic" data-icon="learn" aria-hidden="true"></span>
+            <span data-i18n="learn.title"></span>
+            <span id="learn-count" class="nav-count" hidden></span>
+          </button>
+          <button type="button" class="nav-item" data-nav="conflicts">
+            <span class="nav-ic" data-icon="conflicts" aria-hidden="true"></span>
+            <span data-i18n="nav.conflicts"></span>
+          </button>
+          <button type="button" class="nav-item" data-nav="logs">
+            <span class="nav-ic" data-icon="logs" aria-hidden="true"></span>
+            <span data-i18n="nav.logs"></span>
+          </button>
+          <button type="button" class="nav-item" data-nav="reindex">
+            <span class="nav-ic" data-icon="refresh" aria-hidden="true"></span>
+            <span data-i18n="web.refresh"></span>
+          </button>
+          <button type="button" class="nav-item" data-nav="settings">
+            <span class="nav-ic" data-icon="settings" aria-hidden="true"></span>
+            <span data-i18n="menu.settings"></span>
+          </button>
+          <button type="button" class="nav-item" data-nav="lock">
+            <span class="nav-ic" data-icon="lock" aria-hidden="true"></span>
+            <span data-i18n="menu.lock"></span>
+          </button>
+          <button type="button" class="nav-item" data-nav="about">
+            <span class="nav-ic" data-icon="info" aria-hidden="true"></span>
+            <span data-i18n="menu.about"></span>
+          </button>
+        </nav>
+
+        <div class="nav-sep" role="separator"></div>
+
+        <nav class="nav nav--bottom">
+          <button type="button" class="nav-item" data-nav="semantic">
+            <span class="nav-ic" data-icon="semantic" aria-hidden="true"></span>
+            <span data-i18n="menu.semantic_index"></span>
+          </button>
+          <button type="button" class="nav-item" data-nav="sync">
+            <span class="nav-ic" data-icon="sync" aria-hidden="true"></span>
+            <span data-i18n="menu.sync"></span>
+          </button>
+          <button type="button" class="nav-item nav-item--danger" data-nav="quit">
+            <span class="nav-ic" data-icon="quit" aria-hidden="true"></span>
+            <span data-i18n="menu.quit"></span>
+          </button>
+        </nav>
+      </aside>
+
+      <div class="shell-main">
+    <header class="app-header" data-window-drag>
       <button id="btn-menu" type="button" class="icon-btn mobile-only"
-              data-i18n-title="web.mobile_tree">☰</button>
-      <span class="brand">🛡️ <span data-i18n="web.title"></span></span>
+              data-i18n-title="web.menu" data-i18n-aria="web.menu">
+        <span class="nav-ic" data-icon="menu" aria-hidden="true"></span>
+      </button>
       <span class="spacer"></span>
-      <div class="header-actions">
-        <button id="btn-back" type="button" class="icon-btn back-button"
-                data-i18n-title="web.back" data-i18n-aria="web.back">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-            <path d="M15 18l-6-6 6-6"/>
+      <button id="btn-theme" type="button" class="icon-btn" data-i18n-title="web.theme"
+              data-i18n-aria="web.theme">
+        <span class="nav-ic" data-icon="theme" aria-hidden="true"></span>
+      </button>
+      <button id="btn-settings" type="button" class="icon-btn" data-i18n-title="menu.settings"
+              data-i18n-aria="menu.settings">
+        <span class="nav-ic" data-icon="settings" aria-hidden="true"></span>
+      </button>
+      <!-- Window buttons: only in the desktop shell without a system title bar (shell.js shows
+           them; a browser never sees the `frameless` class). -->
+      <div id="win-controls" class="win-controls">
+        <button type="button" class="win-btn" data-win-action="minimize"
+                data-i18n-title="win.minimize" data-i18n-aria="win.minimize">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 12h12"/></svg>
+        </button>
+        <button type="button" class="win-btn" data-win-action="maximize" id="btn-win-max"
+                data-i18n-title="win.maximize" data-i18n-aria="win.maximize">
+          <svg class="win-ic-max" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <rect x="5.5" y="5.5" width="13" height="13" rx="2.2"/>
+          </svg>
+          <svg class="win-ic-restore" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <rect x="4.5" y="9" width="10.5" height="10.5" rx="2"/>
+            <path d="M8.5 9V6.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H15"/>
           </svg>
         </button>
-        <button id="btn-preview" type="button" class="icon-btn" data-i18n-title="preview.toggle"
-                aria-pressed="true">▥</button>
-        <button id="btn-recents" type="button" class="icon-btn" data-i18n-title="recents.title"
-                data-i18n-aria="recents.title">🕘</button>
-        <button id="btn-app-menu" type="button" data-i18n="web.menu" aria-haspopup="true"
-                aria-expanded="false">☰ <span data-i18n="web.menu"></span></button>
-        <button id="btn-theme" type="button" class="icon-btn" data-i18n-title="web.theme">◐</button>
-        <button id="btn-settings" type="button" class="icon-btn" data-i18n-title="menu.settings"
-                hidden>⚙</button>
-        <button id="btn-lock" type="button" data-i18n="web.lock"></button>
+        <button type="button" class="win-btn win-btn--close" data-win-action="close"
+                data-i18n-title="win.close" data-i18n-aria="win.close">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>
+        </button>
       </div>
     </header>
-
-    <div id="app-menu" class="app-menu" hidden>
-      <div class="app-menu-group">
-        <button type="button" data-menu-action="new_note" data-i18n="menu.new_note"></button>
-        <button type="button" data-menu-action="new_folder" data-i18n="menu.new_folder"></button>
-        <button type="button" data-menu-action="new_credential" data-i18n="menu.new_credential"></button>
-        <button type="button" data-menu-action="new_card" data-i18n="menu.new_card"></button>
-      </div>
-      <div class="app-menu-group">
-        <button type="button" data-menu-action="recents" data-i18n="recents.title"></button>
-        <button type="button" data-menu-action="spotlight" data-i18n="web.quick_search"></button>
-        <button type="button" data-menu-action="search" data-i18n="web.search"></button>
-        <button type="button" data-menu-action="refresh" data-i18n="web.refresh"></button>
-      </div>
-      <div class="app-menu-group">
-        <button type="button" data-menu-action="import" data-i18n="menu.import"></button>
-        <button type="button" data-menu-action="settings" data-i18n="menu.settings"></button>
-      </div>
-      <div class="app-menu-group">
-        <button type="button" data-menu-action="verify" data-i18n="menu.verify"></button>
-        <button type="button" data-menu-action="semantic" data-i18n="menu.semantic_index"></button>
-        <button type="button" data-menu-action="sync" data-i18n="menu.sync"></button>
-        <button type="button" data-menu-action="conflicts" data-i18n="menu.conflicts"></button>
-      </div>
-      <div class="app-menu-group">
-        <button type="button" data-menu-action="lock" data-i18n="menu.lock"></button>
-        <button type="button" data-menu-action="log" data-i18n="menu.open_log"></button>
-        <button type="button" data-menu-action="about" data-i18n="menu.about"></button>
-        <button type="button" data-menu-action="quit" class="danger" data-i18n="menu.quit"></button>
-      </div>
-    </div>
 
     <p id="readonly-banner" class="stale-banner readonly-banner" hidden>
       <span id="readonly-text"></span>
@@ -211,70 +275,6 @@
     <p id="stale-banner" class="stale-banner" hidden></p>
     <div id="mobile-backdrop" class="mobile-backdrop" hidden></div>
     <main class="layout">
-      <aside id="panel-left" class="panel panel-left">
-        <div class="sidebar-tabs" role="tablist">
-          <button id="tab-folders" type="button" class="sidebar-tab active" role="tab"
-                  aria-selected="true" data-i18n="web.tree_heading"></button>
-          <button id="tab-tags" type="button" class="sidebar-tab" role="tab"
-                  aria-selected="false">
-            <span data-i18n="web.tags_heading"></span>
-            <span id="tags-tab-count" class="tab-count" hidden></span>
-          </button>
-          <button id="tab-search" type="button" class="sidebar-tab" role="tab"
-                  aria-selected="false" data-i18n="web.search"></button>
-          <button id="btn-pin-sidebar" type="button" class="sidebar-pin" role="switch"
-                  aria-checked="true" data-i18n-title="web.sidebar_unpin">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-              <path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>
-            </svg>
-          </button>
-        </div>
-        <div id="pane-folders" class="sidebar-pane">
-          <div class="panel-head panel-head-end">
-            <button id="btn-refresh" type="button" class="icon-btn" data-i18n-title="web.refresh">⟳</button>
-          </div>
-          <ul id="folder-tree" class="tree"></ul>
-          <div class="new-bar">
-            <div id="new-menu" class="new-menu" hidden>
-              <button id="btn-new-folder" type="button" data-i18n="web.new_folder"></button>
-              <button id="btn-new-note-side" type="button" data-i18n="web.new_note"></button>
-              <button id="btn-new-credential" type="button" data-i18n="menu.new_credential"></button>
-              <button id="btn-new-card" type="button" data-i18n="menu.new_card"></button>
-            </div>
-            <button id="btn-new-menu" type="button" class="new-open" aria-haspopup="true"
-                    aria-expanded="false">＋ <span data-i18n="web.new"></span></button>
-          </div>
-        </div>
-        <div id="pane-tags" class="sidebar-pane" hidden>
-          <input id="tag-search" class="tag-search" type="search" dir="auto"
-                 data-i18n-placeholder="web.tag_filter">
-          <ul id="tag-list" class="tag-list"></ul>
-        </div>
-        <div id="pane-search" class="sidebar-pane" hidden>
-          <form id="global-search-form" class="side-search" role="search">
-            <select id="search-kind" class="kind-select" data-i18n-title="web.search_kind">
-              <option value="filenames" data-i18n="web.filenames"></option>
-              <option value="text" data-i18n="web.text"></option>
-              <option value="semantic" data-i18n="web.semantic"></option>
-            </select>
-            <input id="global-search" type="search" autocomplete="off" dir="auto"
-                   data-i18n-placeholder="web.global_search_placeholder">
-            <button id="btn-global-search" type="submit" data-i18n="search.button"></button>
-          </form>
-          <p class="muted small" data-i18n="web.search_in_sidebar"></p>
-        </div>
-        <!-- The two actions worth a fixed place: the learning cards, and pulling the bucket now. -->
-        <div class="panel-foot">
-          <button id="btn-learn" type="button" class="learn-open">
-            <span aria-hidden="true">🎓</span>
-            <span data-i18n="learn.title"></span>
-            <span id="learn-count" class="learn-count" hidden></span>
-          </button>
-          <button id="btn-sync-side" type="button" data-i18n="web.sync" data-i18n-title="web.sync_now"></button>
-        </div>
-      </aside>
-
       <section id="panel-center" class="panel panel-center">
         <div id="multi-bar" class="multi-bar" hidden>
           <span id="multi-label" class="multi-label"></span>
@@ -294,7 +294,35 @@
         </div>
 
         <div id="view-folder" class="view-pane" hidden>
-          <nav id="folder-crumbs" class="breadcrumbs"></nav>
+          <div class="view-head">
+            <nav id="folder-crumbs" class="breadcrumbs"></nav>
+            <button id="btn-folder-new" type="button" class="new-folder-btn"
+                    data-i18n-title="web.new_folder" data-i18n-aria="web.new_folder">
+              <span class="nav-ic" data-icon="folder-plus" aria-hidden="true"></span>
+              <span data-i18n="web.new_folder"></span>
+            </button>
+            <!-- The three "new …" entries: one button in this row, beside «پوشه جدید». -->
+      <div class="new-menu-wrap">
+        <button id="btn-new" type="button" class="icon-btn" aria-haspopup="true" aria-expanded="false"
+                data-i18n-title="web.new" data-i18n-aria="web.new">
+          <span class="nav-ic" data-icon="plus" aria-hidden="true"></span>
+        </button>
+        <div id="new-menu" class="new-menu" hidden>
+          <button type="button" data-fab="new_note">
+            <span class="nav-ic" data-icon="note" aria-hidden="true"></span>
+            <span data-i18n="menu.new_note"></span>
+          </button>
+          <button type="button" data-fab="new_credential">
+            <span class="nav-ic" data-icon="key" aria-hidden="true"></span>
+            <span data-i18n="menu.new_credential"></span>
+          </button>
+          <button type="button" data-fab="new_card">
+            <span class="nav-ic" data-icon="card" aria-hidden="true"></span>
+            <span data-i18n="menu.new_card"></span>
+          </button>
+        </div>
+      </div>
+          </div>
           <h2 data-i18n="web.notebooks"></h2>
           <ul id="notebook-list" class="notebook-list"></ul>
           <h2 id="notes-heading"></h2>
@@ -398,8 +426,85 @@
           <ul id="tag-results" class="notes-list" role="listbox" tabindex="0"></ul>
         </div>
 
+        <div id="view-tags" class="view-pane" hidden>
+          <nav class="breadcrumbs"><span class="crumb current" data-i18n="web.tags_heading"></span></nav>
+          <input id="tag-search" class="tag-search" type="search" dir="auto"
+                 data-i18n-placeholder="web.tag_filter">
+          <ul id="tag-list" class="tag-list"></ul>
+        </div>
+
+        <div id="view-logs" class="view-pane" hidden>
+          <nav class="breadcrumbs"><span class="crumb current" data-i18n="nav.logs"></span></nav>
+          <div class="view-head">
+            <select id="log-file" class="kind-select">
+              <option value="gui" data-i18n="logs.gui"></option>
+              <option value="daemon" data-i18n="logs.daemon"></option>
+            </select>
+            <span class="spacer"></span>
+            <button id="btn-log-refresh" type="button" data-i18n="web.refresh"></button>
+          </div>
+          <pre id="log-text" class="log-text" dir="ltr"></pre>
+        </div>
+
+        <div id="view-settings" class="view-pane settings-view" hidden>
+          <!-- settings.html's own shell is injected here on the first visit (see showSettings):
+               one document, so the form is a page of the app instead of a second window. -->
+          <div id="settings-host" class="settings-body"></div>
+        </div>
+
+        <div id="view-about" class="view-pane about" hidden>
+          <div class="about-hero">
+            <span class="about-mark nav-ic" data-icon="vault" aria-hidden="true"></span>
+            <div>
+              <h1 data-i18n="web.title"></h1>
+              <p class="about-tagline" data-i18n="about.tagline"></p>
+            </div>
+          </div>
+
+          <div class="about-grid">
+            <section class="about-card">
+              <h2 data-i18n="about.what_title"></h2>
+              <p data-i18n="about.what_text"></p>
+            </section>
+            <section class="about-card">
+              <h2 data-i18n="about.security_title"></h2>
+              <p data-i18n="about.security_text"></p>
+            </section>
+            <section class="about-card">
+              <h2 data-i18n="about.keys_title"></h2>
+              <ul class="about-keys">
+                <li><kbd>Ctrl</kbd><kbd>K</kbd><span data-i18n="about.key_search"></span></li>
+                <li><kbd>Ctrl</kbd><kbd>F</kbd><span data-i18n="about.key_find"></span></li>
+                <li><kbd>Ctrl</kbd><kbd>L</kbd><span data-i18n="about.key_lock"></span></li>
+                <li><kbd>Ctrl</kbd><kbd>S</kbd><span data-i18n="about.key_save"></span></li>
+              </ul>
+            </section>
+            <section class="about-card">
+              <h2 data-i18n="about.tech_title"></h2>
+              <dl class="about-tech">
+                <dt data-i18n="about.tech_version"></dt><dd id="about-version"></dd>
+                <dt data-i18n="about.tech_python"></dt><dd id="about-python"></dd>
+                <dt data-i18n="about.tech_qt"></dt><dd id="about-qt"></dd>
+                <dt data-i18n="about.tech_vault"></dt><dd id="about-home" dir="ltr"></dd>
+              </dl>
+            </section>
+          </div>
+
+          <p class="about-foot muted" data-i18n="about.offline"></p>
+        </div>
+
         <div id="view-search" class="view-pane" hidden>
           <nav class="breadcrumbs"><span id="search-crumbs"></span></nav>
+          <form id="global-search-form" class="side-search" role="search">
+            <select id="search-kind" class="kind-select" data-i18n-title="web.search_kind">
+              <option value="filenames" data-i18n="web.filenames"></option>
+              <option value="text" data-i18n="web.text"></option>
+              <option value="semantic" data-i18n="web.semantic"></option>
+            </select>
+            <input id="global-search" type="search" autocomplete="off" dir="auto"
+                   data-i18n-placeholder="web.global_search_placeholder">
+            <button id="btn-global-search" type="submit" data-i18n="search.button"></button>
+          </form>
           <h2 id="search-heading"></h2>
           <p id="search-status" class="muted"></p>
           <ul id="global-results" class="results" role="listbox" tabindex="0"></ul>
@@ -474,6 +579,10 @@
     </main>
 
     <footer class="statusbar">
+      <button id="btn-preview" type="button" class="foot-btn" data-i18n-title="preview.toggle"
+              data-i18n-aria="preview.toggle" aria-pressed="true">
+        <span class="nav-ic" data-icon="panel" aria-hidden="true"></span>
+      </button>
       <span id="activity-banner" class="activity-banner" hidden></span>
       <span id="foot-lock"></span>
       <span id="foot-files"></span>
@@ -482,6 +591,8 @@
       <span class="spacer"></span>
       <span class="muted" data-i18n="web.offline_hint"></span>
     </footer>
+      </div><!-- shell-main -->
+    </div><!-- shell -->
   </div>
 
   <div id="spotlight" class="spotlight" hidden>

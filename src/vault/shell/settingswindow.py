@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,13 @@ from ..util import is_within
 from .panel import WebPanel
 
 LOG = logging.getLogger(__name__)
+
+#: Asked once per process: the font list only changes with the system's fonts.
+_FONT_FAMILIES: list[str] | None = None
+
+#: (monotonic time, value) of the last fprintd probe, and how long it may be reused.
+_FINGERPRINT_CACHE: tuple[float, dict[str, Any]] | None = None
+FINGERPRINT_TTL_SECONDS = 60.0
 
 #: Every label the page asks for by i18n key.
 _STRING_KEYS = (
@@ -70,6 +78,7 @@ _STRING_KEYS = (
     "settings.open_folder",
     "settings.auto_lock",
     "settings.start_minimized",
+    "settings.frameless",
     "settings.default_sensitivity",
     "settings.plain_threshold",
     "settings.plain_threshold_hint",
@@ -215,7 +224,7 @@ class SettingsBridge(QObject):
             "owned": bool(sync.get("owned")),
         }
 
-    def _fingerprint_state(self) -> dict[str, Any]:
+    def _fingerprint_state_live(self) -> dict[str, Any]:
         """The quick-unlock status, using the same strings as the classic tab."""
         session = getattr(self.controller, "session", None)
         state: dict[str, Any] = {}
@@ -301,6 +310,23 @@ class SettingsBridge(QObject):
             "index_enabled": enabled and available,
         }
 
+    def _font_families(self) -> list[str]:
+        """Every family the device has, asked once: the font scan is the slowest part of a snapshot."""
+        global _FONT_FAMILIES
+        if _FONT_FAMILIES is None:
+            _FONT_FAMILIES = sorted(QFontDatabase.families(), key=str.casefold)
+        return _FONT_FAMILIES
+
+    def _fingerprint_state(self) -> dict[str, Any]:
+        """Cached: the fprintd probe is a D-Bus round trip (~1 s) and this form only displays it."""
+        global _FINGERPRINT_CACHE
+        now = time.monotonic()
+        if _FINGERPRINT_CACHE and now - _FINGERPRINT_CACHE[0] < FINGERPRINT_TTL_SECONDS:
+            return _FINGERPRINT_CACHE[1]
+        value = self._fingerprint_state_live()
+        _FINGERPRINT_CACHE = (now, value)
+        return value
+
     def snapshot(self) -> dict[str, Any]:
         """Return the whole form state in one payload."""
         settings = self._settings()
@@ -314,10 +340,7 @@ class SettingsBridge(QObject):
         web_url = f"http://{server.host}:{server.port}/" if server is not None else ""
         threshold = int(settings.get("plain_threshold_bytes", 0) or 0)
         fonts = [{"value": "", "label": i18n.tr("settings.font_default")}]
-        fonts.extend(
-            {"value": family, "label": family}
-            for family in sorted(QFontDatabase.families(), key=str.casefold)
-        )
+        fonts.extend({"value": family, "label": family} for family in self._font_families())
         try:
             from .. import __version__
         except Exception:  # noqa: BLE001
@@ -352,6 +375,8 @@ class SettingsBridge(QObject):
                     0, int(settings.get("auto_lock_seconds", 0) or 0) // 60
                 ),
                 "start_minimized": bool(self.controller.start_minimized),
+                "frameless": bool(self.controller.config.data.get("frameless", True)),
+                "icon_set": str(self.controller.config.data.get("icon_set", "line") or "line"),
                 "default_sensitivity": str(
                     settings.get("default_sensitivity", "normal") or "normal"
                 ),
@@ -485,6 +510,10 @@ class SettingsBridge(QObject):
             self.controller.set_ui_option(
                 "start_minimized", bool(payload.get("start_minimized"))
             )
+            self.controller.set_ui_option("frameless", bool(payload.get("frameless")))
+            icon_set = str(payload.get("icon_set") or "")
+            if icon_set:
+                self.controller.set_ui_option("icon_set", icon_set)
         except Exception as exc:  # noqa: BLE001 - report in the page, never crash
             LOG.warning("the settings page could not save", exc_info=True)
             return self._json(

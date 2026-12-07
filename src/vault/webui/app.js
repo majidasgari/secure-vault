@@ -63,6 +63,8 @@
     excerpts: { due: [], upcoming: [], count: 0 },
     //: Pinned = the third column; unpinned = a floating panel dismissed by a click outside.
     previewPinned: true,
+    //: The sidebar as an icon rail; the shell keeps it in ui.json (the page keeps no storage).
+    navCollapsed: false,
     previewPath: null,
     previewSeq: 0,
     //: path -> vault.references result; dropped whenever anything changes on disk.
@@ -71,14 +73,6 @@
     multi: {},
     anchor: null,
     suppressClick: false,
-    //: Folders the user opened in the tree (a refresh must not collapse them), and a flag that
-    //: asks the next render to scroll the current location into view.
-    treeExpanded: {},
-    revealTree: false,
-    //: The left sidebar shows one of two panes: the folder tree or every tag.
-    sidebarTab: "folders",
-    //: Pinned = it takes a column; unpinned = it floats over the content as an overlay.
-    sidebarPinned: true,
     //: Recently opened notes, newest first ({path, ts}); persisted by the shell (or localStorage).
     recents: [],
     spotlight: { items: [], index: -1, timer: null },
@@ -94,6 +88,60 @@
   var visual = { on: false, handle: null, loading: null, opening: null, gen: 0, blobs: {} };
 
   var statusBase = "";
+  /* ---------------------------------------------------------------- icons */
+  //: One stroke geometry per name (24×24); the icon set only changes how it is drawn, so a new set
+  //: is a CSS rule, not a second table of paths (styles.css: html.icons-bold/-duotone).
+  var ICONS = {
+    vault: '<path class="f" d="M12 3.2l7.5 2.8v6.1c0 4.3-3.1 7.2-7.5 8.4-4.4-1.2-7.5-4.1-7.5-8.4V6z"/><path d="M9.2 12.3l2 2 3.6-3.9"/>',
+    folder: '<path class="f" d="M3.6 6.6A2 2 0 0 1 5.6 4.6h3.5l1.9 2h7.4a2 2 0 0 1 2 2v8.3a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
+    "folder-plus": '<path class="f" d="M3.6 6.6A2 2 0 0 1 5.6 4.6h3.5l1.9 2h7.4a2 2 0 0 1 2 2v8.3a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 12.6v5M9.5 15.1h5"/>',
+    clock: '<circle class="f" cx="12" cy="12" r="8.4"/><path d="M12 7.4v4.9l3.1 1.9"/>',
+    tag: '<path class="f" d="M4.2 6.1c0-1 .8-1.9 1.9-1.9h4.6c.5 0 1 .2 1.3.6l7 7c.7.7.7 1.9 0 2.6l-4.2 4.2c-.7.7-1.9.7-2.6 0l-7-7a1.9 1.9 0 0 1-.6-1.3z"/><circle cx="8.6" cy="8.6" r="1.3"/>',
+    search: '<circle cx="11" cy="11" r="6.4"/><path d="M15.8 15.8L20.4 20.4"/>',
+    learn: '<path class="f" d="M12 4.1l9 4.2-9 4.2-9-4.2z"/><path d="M6.6 10.6v4.1c0 1.5 2.4 2.9 5.4 2.9s5.4-1.4 5.4-2.9v-4.1"/>',
+    conflicts: '<circle cx="7" cy="6.2" r="2.2"/><circle cx="7" cy="17.8" r="2.2"/><circle cx="17" cy="12" r="2.2"/><path d="M7 8.4v7.2M9.2 6.2h4.6a1.6 1.6 0 0 1 1.6 1.6v2.4"/>',
+    logs: '<path class="f" d="M6 3.6h7.4l4.6 4.6v12.2H6z"/><path d="M9 12h6M9 15.6h6M9 8.4h3"/>',
+    refresh: '<path d="M20 12a8 8 0 1 1-2.5-5.8"/><path d="M20 4.2v4h-4"/>',
+    settings: '<circle cx="12" cy="12" r="3.1"/><path d="M19.1 14.5a1.6 1.6 0 0 0 .3 1.8l.1.1a1.9 1.9 0 1 1-2.7 2.7l-.1-.1a1.6 1.6 0 0 0-2.7 1.1v.2a1.9 1.9 0 1 1-3.8 0v-.1a1.6 1.6 0 0 0-2.8-1.1l-.1.1a1.9 1.9 0 1 1-2.7-2.7l.1-.1a1.6 1.6 0 0 0-1.1-2.8h-.2a1.9 1.9 0 1 1 0-3.8h.1a1.6 1.6 0 0 0 1.2-2.6l-.1-.1a1.9 1.9 0 1 1 2.7-2.7l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5v-.2a1.9 1.9 0 1 1 3.8 0v.1a1.6 1.6 0 0 0 2.7 1.1l.1-.1a1.9 1.9 0 1 1 2.7 2.7l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1h.2a1.9 1.9 0 1 1 0 3.8h-.1a1.6 1.6 0 0 0-1.5 1z"/>',
+    lock: '<rect class="f" x="4.6" y="10.2" width="14.8" height="10.2" rx="2.4"/><path d="M8.2 10.2V7.6a3.8 3.8 0 0 1 7.6 0v2.6"/>',
+    info: '<circle cx="12" cy="12" r="8.4"/><path d="M12 11v5.4M12 7.8v.01"/>',
+    semantic: '<path d="M12 3.8l1.7 4.5 4.5 1.7-4.5 1.7L12 16.2l-1.7-4.5L5.8 10l4.5-1.7z"/><path d="M18 15.4l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>',
+    sync: '<path d="M7.6 17.4h9.1a3.7 3.7 0 0 0 .3-7.4 5 5 0 0 0-9.6-1.2 3.9 3.9 0 0 0 .2 8.6z"/><path d="M12 15.2v-4.6M10.4 12.2L12 10.6l1.6 1.6"/>',
+    quit: '<path d="M12 3.6v8"/><path d="M7.4 6.6a7.4 7.4 0 1 0 9.2 0"/>',
+    note: '<path class="f" d="M6 3.6h7.4l4.6 4.6v12.2H6z"/><path d="M9 14.2h6M12 11.2v6"/>',
+    key: '<circle cx="8.2" cy="15" r="3.6"/><path d="M10.8 12.5L20 3.4M16.6 6.8l2.4 2.4M18.6 4.8l2.4 2.4"/>',
+    card: '<rect class="f" x="3.4" y="6" width="17.2" height="12" rx="2.4"/><path d="M3.4 10.2h17.2M7 14.6h3.2"/>',
+    theme: '<circle cx="12" cy="12" r="4"/><path d="M12 2.8v2M12 19.2v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M2.8 12h2M19.2 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/>',
+    plus: '<path d="M12 5.2v13.6M5.2 12h13.6"/>',
+    menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    panel: '<rect x="3.6" y="4.6" width="16.8" height="14.8" rx="2.2"/><path d="M15 4.6v14.8"/>'
+  };
+
+  //: The icon set is a client preference like the theme (localStorage), switched in Settings.
+  var ICON_SET_KEY = "vault_icons";
+
+  function applyIconSet(name) {
+    var set = name === "bold" || name === "duotone" ? name : "line";
+    var root = document.documentElement;
+    root.classList.remove("icons-bold", "icons-duotone");
+    if (set !== "line") { root.classList.add("icons-" + set); }
+    return set;
+  }
+
+  function iconSetPreference() {
+    try { return applyIconSet(localStorage.getItem(ICON_SET_KEY) || "line"); }
+    catch (e) { return applyIconSet("line"); }
+  }
+
+  function paintIcons() {
+    $$("[data-icon]").forEach(function (slot) {
+      var body = ICONS[slot.getAttribute("data-icon")];
+      if (!body || slot.firstElementChild) { return; }
+      slot.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + body + "</svg>";
+    });
+  }
+
+
 
   function $(sel, root) { return (root || document).querySelector(sel); }
   function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
@@ -124,7 +172,11 @@
       el.setAttribute("aria-label", t(el.getAttribute("data-i18n-aria")));
     });
     document.title = t("web.title");
+    syncNavTitles();
   }
+
+  /* The desktop shell's window buttons (shell.js) swap their title on maximize. */
+  window.addEventListener("vault:chrome", function () { applyI18n(); });
 
   function applyDirection() {
     var rtl = state.lang === "fa";
@@ -144,10 +196,9 @@
     loadCatalogue().then(function () {
       applyI18n();
       if (noteVisual.handle) { closeNoteVisual(); }
-      applySidebarMode();
       syncPreviewLayout();
       syncNotePane();
-      renderTree();
+      markNav(state.view);
       renderTagChips();
       refreshStatusBar();
       if (state.file) { renderNoteView(); }
@@ -773,6 +824,8 @@
     }).then(function () {
       connectEvents();
       startAutoLock();
+      //: Off the critical path: the settings form is fetched once, while the user reads.
+      window.setTimeout(prewarmSettings, 1500);
       //: A fresh start shows the recently opened notes; with no history it lands inside the
       //: first folder instead of an empty root. A hash route (a note, a tag, a folder) always
       //: wins, and the hashchange handler does the loading, so there is no double load.
@@ -783,9 +836,11 @@
         if (state.recents.length) { showRecents(); return; }
         var first = firstFolderPath();
         if (first && first !== "/" && hash !== "#/folder" + first) {
-          state.revealTree = true;
-          window.location.hash = "#/folder" + first;
-          return;
+          //: A hash set during boot does not always produce a hashchange in the desktop shell, and
+          //: the app would then sit on the welcome pane: navigate and load in one step.
+          try { window.history.replaceState(null, "", "#/folder" + first); }
+          catch (e) { window.location.hash = "#/folder" + first; }
+          return loadFolder(first);
         }
         return applyRoute();
       });
@@ -830,118 +885,9 @@
           counts: r.data.counts || {}
         };
       }
-      renderTree();
       renderTagChips();
       refreshStatusBar();
     }).catch(function () { /* metadata may be unavailable mid-lock */ });
-  }
-
-  //: Where the user is: the open note (its folder, and the note itself) or the current folder.
-  //: The tree reveals this path: every ancestor expands and the folder is marked.
-  function currentLocation() {
-    if (state.file && (state.view === "note" || state.view === "edit")) {
-      var path = String(state.file.path || "");
-      return { folder: path.split("/").slice(0, -1).join("/") || "/", file: path };
-    }
-    return { folder: state.cwd || "/", file: null };
-  }
-
-  function isAncestorOf(ancestor, child) {
-    if (ancestor === "/" || ancestor === "") { return true; }
-    return child === ancestor || String(child).indexOf(ancestor + "/") === 0;
-  }
-
-  function renderTree() {
-    var tree = $("#folder-tree");
-    tree.textContent = "";
-    state.index.tree.forEach(function (node) {
-      if (node.is_dir) { tree.appendChild(buildTreeRow(node)); }
-    });
-    if (state.revealTree) {
-      state.revealTree = false;
-      //: The tree can be a long scroll; the current folder must be visible after a jump.
-      var row = tree.querySelector(".tree-row.selected") || tree.querySelector(".tree-file.current");
-      if (row && row.scrollIntoView) {
-        try { row.scrollIntoView({ block: "nearest" }); } catch (e) { /* older engines */ }
-      }
-    }
-  }
-
-  function buildTreeRow(node) {
-    var location = currentLocation();
-    var li = document.createElement("li");
-    li.className = "tree-row" + (node.path === location.folder ? " selected" : "");
-    if (node.path === location.folder) { li.setAttribute("aria-current", "true"); }
-    var caret = document.createElement("span");
-    caret.className = "caret";
-    var label = document.createElement("span");
-    label.className = "tree-name";
-    label.dir = "auto";
-    label.textContent = node.name;
-    var count = document.createElement("span");
-    count.className = "tree-count";
-    count.textContent = String(node.note_count || 0);
-    li.appendChild(caret);
-    var emoji = emojiSpan(node);
-    if (emoji) { li.appendChild(emoji); }
-    li.appendChild(label);
-    li.appendChild(count);
-    //: The tree is the only place a top-level folder (a child of `/`) is listed without the
-    //: centre pane, so it needs the same row actions the notebook list has.
-    li.appendChild(rowActions(node));
-    var dirs = (node.children || []).filter(function (child) { return child.is_dir; });
-    var childList = null;
-    //: Open when the user opened it, or when it is on the path to the current location.
-    var open = !!state.treeExpanded[node.path] ||
-      isAncestorOf(node.path, location.file || location.folder);
-    //: A folder with no subfolders still needs a child list when it holds the open note: that is
-    //: where the note's row goes.
-    var holdsOpenNote = !!(location.file && location.folder === node.path);
-    if (dirs.length || holdsOpenNote) {
-      childList = document.createElement("ul");
-      childList.className = "tree-children";
-      childList.hidden = !open;
-      dirs.forEach(function (child) { childList.appendChild(buildTreeRow(child)); });
-    }
-    caret.textContent = childList && open ? "▾" : "▸";
-    if (childList) { caret.classList.toggle("has-children", true); }
-    li.addEventListener("click", function (ev) {
-      if (ev.target === caret && childList) {
-        var opening = childList.hidden;
-        childList.hidden = !opening;
-        caret.textContent = opening ? "▾" : "▸";
-        state.treeExpanded[node.path] = opening;
-        return;
-      }
-      navigateFolder(node.path);
-    });
-    bindRowMenu(li, node);
-    //: The open note itself, under its folder: the tree then shows the whole path, not just the
-    //: folder. It is a row like any other (it navigates to the note), marked as the current one.
-    if (childList && holdsOpenNote) {
-      var fileRow = document.createElement("li");
-      fileRow.className = "tree-row tree-file current";
-      fileRow.setAttribute("aria-current", "page");
-      var fileIcon = emojiSpan(state.file, "📄");
-      var fileName = document.createElement("span");
-      fileName.className = "tree-name";
-      fileName.dir = "auto";
-      fileName.textContent = displayName({ name: state.file.name, path: location.file });
-      fileRow.appendChild(fileIcon);
-      fileRow.appendChild(fileName);
-      fileRow.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        navigateNote(location.file);
-      });
-      childList.appendChild(fileRow);
-    }
-    var wrapper = document.createElement("div");
-    wrapper.appendChild(li);
-    if (childList) { wrapper.appendChild(childList); }
-    var box = document.createElement("li");
-    box.className = "tree-node";
-    box.appendChild(wrapper);
-    return box;
   }
 
   function sortedTags() {
@@ -992,30 +938,6 @@
     });
   }
 
-  function applySidebarMode() {
-    var layout = $(".layout");
-    if (!layout) { return; }
-    layout.classList.toggle("sidebar-unpinned", !state.sidebarPinned);
-    document.body.classList.toggle("sidebar-unpinned", !state.sidebarPinned);
-    var pin = $("#btn-pin-sidebar");
-    if (pin) {
-      pin.setAttribute("aria-checked", state.sidebarPinned ? "true" : "false");
-      pin.setAttribute("title", t(state.sidebarPinned ? "web.sidebar_unpin" : "web.sidebar_pin"));
-      pin.classList.toggle("active", !state.sidebarPinned);
-    }
-  }
-
-  function setSidebarPinned(pinned) {
-    state.sidebarPinned = !!pinned;
-    try {
-      localStorage.setItem("vault_sidebar_pinned", state.sidebarPinned ? "1" : "0");
-    } catch (e) { /* ignore */ }
-    applySidebarMode();
-    if (state.sidebarPinned) { closeMobilePanels(); }
-    else { openMobile("#panel-left"); }
-    tellShellPreview();
-  }
-
   /** Paint the preview's pin: docked (a grid column) or floating over the centre. */
   function applyPreviewMode() {
     var layout = $(".layout");
@@ -1045,40 +967,71 @@
     tellShellPreview();
   }
 
-  function setSidebarTab(name) {
-    state.sidebarTab = name === "tags" || name === "search" ? name : "folders";
-    var panes = { folders: $("#pane-folders"), tags: $("#pane-tags"), search: $("#pane-search") };
-    var tabs = { folders: $("#tab-folders"), tags: $("#tab-tags"), search: $("#tab-search") };
-    Object.keys(panes).forEach(function (key) {
-      if (panes[key]) { panes[key].hidden = state.sidebarTab !== key; }
-      if (tabs[key]) {
-        tabs[key].classList.toggle("active", state.sidebarTab === key);
-        tabs[key].setAttribute("aria-selected", state.sidebarTab === key ? "true" : "false");
-      }
-    });
-    try { localStorage.setItem("vault_sidebar_tab", state.sidebarTab); } catch (e) { /* ignore */ }
-    if (state.sidebarTab === "tags") { renderTagChips(); }
-    if (state.sidebarTab === "search") {
-      //: Focus the box, so Ctrl+F lands where the caret belongs.
-      var box = $("#global-search");
-      if (box) { window.setTimeout(function () { box.focus(); }, 0); }
+  //: The sidebar is the navigation: a full-height column on the desktop, a drawer on a phone.
+  function closeNav() {
+    document.body.classList.remove("nav-open");
+    var backdrop = $("#mobile-backdrop");
+    if (backdrop) { backdrop.hidden = true; }
+  }
+
+  function toggleNav() {
+    var open = !document.body.classList.contains("nav-open");
+    document.body.classList.toggle("nav-open", open);
+    var backdrop = $("#mobile-backdrop");
+    if (backdrop) { backdrop.hidden = !open; }
+    if (open) { closeMenus(); }
+  }
+
+  /** Paint the sidebar's collapsed state (a 64 px rail of icons) and its one toggle. */
+  function applyNavCollapsed() {
+    var shell = $(".shell");
+    if (shell) { shell.classList.toggle("nav-collapsed", !!state.navCollapsed); }
+    var toggle = $("#btn-nav-collapse");
+    if (toggle) {
+      var key = state.navCollapsed ? "nav.expand" : "nav.collapse";
+      toggle.setAttribute("data-i18n-title", key);
+      toggle.setAttribute("data-i18n-aria", key);
+      toggle.setAttribute("title", t(key));
+      toggle.setAttribute("aria-label", t(key));
     }
   }
 
-  function focusSearchTab() {
-    setSidebarTab("search");
-    if (state.sidebarPinned === false) { openMobile("#panel-left"); }
+  function setNavCollapsed(collapsed) {
+    state.navCollapsed = !!collapsed;
+    applyNavCollapsed();
+    tellShellPreview();
   }
 
-  //: The two dropdown menus (the app menu in the header and the "new" menu in the tree) behave
-  //: the same: one open at a time, closed by a click elsewhere or Escape.
+  //: Collapsed, a row shows nothing but its icon: the label becomes the tooltip.
+  function syncNavTitles() {
+    $$(".nav-item").forEach(function (item) {
+      var label = item.querySelector("span[data-i18n]");
+      item.title = label ? label.textContent.trim() : "";
+    });
+  }
+
+  //: The sidebar marks where the user is; the note view and the editor live in the folders entry.
+  function markNav(view) {
+    var active = view;
+    if (view === "folder" || view === "note" || view === "edit") { active = "folders"; }
+    if (view === "tag") { active = "tags"; }
+    $$(".nav-item").forEach(function (item) {
+      var on = item.getAttribute("data-nav") === active;
+      item.classList.toggle("active", on);
+      if (on) { item.setAttribute("aria-current", "page"); }
+      else { item.removeAttribute("aria-current"); }
+    });
+  }
+
+  //: The dropdowns (the note's actions and the header "new" menu) behave the same: one open
+  //: at a time, closed by a click elsewhere or Escape.
   function closeMenus() {
-    ["#app-menu", "#new-menu", "#note-menu"].forEach(function (selector) {
+    ["#new-menu", "#note-menu"].forEach(function (selector) {
       var menu = $(selector);
       if (menu && !menu.hidden) { menu.hidden = true; }
     });
     $$("[aria-expanded='true']").forEach(function (button) {
-      if (button.id === "btn-app-menu" || button.id === "btn-new-menu" || button.id === "btn-note-menu") {
+      if (button.id === "btn-new" || button.id === "btn-note-menu") {
         button.setAttribute("aria-expanded", "false");
       }
     });
@@ -1094,25 +1047,377 @@
     button.setAttribute("aria-expanded", open ? "true" : "false");
   }
 
-  //: Everything the app can do from the header: the native menu bar moved into this dropdown.
-  function runAppMenu(action) {
+  //: One sidebar entry: a place in the vault, or a native action (those need the filesystem, the
+  //: tray or the process itself, which a page cannot reach).
+  function navGo(name) {
     closeMenus();
-    if (action === "new_note") { askNewNote(); return; }
-    if (action === "new_folder") { askNewFolder(); return; }
-    if (action === "recents") { showRecents(); return; }
-    if (action === "spotlight") { openSpotlight(); return; }
-    if (action === "search") { focusSearchTab(); return; }
-    if (action === "refresh") { webRefresh(); return; }
+    closeNav();
+    if (name === "folders") { window.location.hash = "#/folder" + (state.cwd || "/"); return; }
+    if (name === "recents") { showRecents(); return; }
+    if (name === "tags") { openTags(); return; }
+    if (name === "search") { openSearch(); return; }
+    if (name === "learn") { navigateLearn(); return; }
+    if (name === "logs") { openLogs(); return; }
+    if (name === "about") { openAbout(); return; }
+    if (name === "settings") { openSettings(); return; }
+    if (name === "conflicts") { openConflicts(); return; }
+    //: «بازخوانی» reloads the index and whatever the window currently shows.
+    if (name === "reindex") { webRefresh(); return; }
     if (!window.__VAULT_SHELL__ || !window.vaultShell) {
       showToast(t("web.native_only"), "warn");
       return;
     }
     var nativeName = {
-      new_credential: "new_credential", new_card: "new_card",
-      import: "import", settings: "settings", verify: "verify", semantic: "semantic",
-      sync: "sync", conflicts: "conflicts", lock: "lock", log: "log", about: "about", quit: "quit"
-    }[action];
+      lock: "lock",
+      semantic: "semantic", sync: "sync", quit: "quit"
+    }[name];
     if (nativeName) { window.vaultShell.native(nativeName); }
+  }
+
+  //: The floating button: three "new …" entries (a folder is created from the folder view's own
+  //: button, in whichever folder is open, so it is not here).
+  function fabGo(name) {
+    closeMenus();
+    if (name === "new_note") { askNewNote(); return; }
+    if (name === "new_credential") { askCredential(); return; }
+    if (name === "new_card") { askCard(); }
+  }
+
+  //: Conflicts are resolved in a native dialog; «there are none» has to be said out loud,
+  //: because a tray notification is invisible when notifications are off.
+  function openConflicts() {
+    call("vault.conflicts", {}).then(function (result) {
+      var pending = (result && result.conflicts) || [];
+      if (!pending.length) { showToast(t("conflicts.none"), "ok"); return; }
+      if (!window.__VAULT_SHELL__ || !window.vaultShell) {
+        showToast(t("web.native_only"), "warn");
+        return;
+      }
+      window.vaultShell.native("conflicts");
+    }).catch(function (err) { showToast(errorText(err), "error"); });
+  }
+
+  //: The log is a file, so the shell reads it (native) and the page only renders the tail.
+  function loadLogs() {
+    showView("logs");
+    var target = $("#log-text");
+    if (!target) { return; }
+    if (!window.__VAULT_SHELL__ || !window.vaultShell) {
+      target.textContent = t("logs.desktop_only");
+      return;
+    }
+    var which = ($("#log-file") && $("#log-file").value) || "gui";
+    window.vaultShell.native("logs", { file: which, lines: 500 }).then(function (result) {
+      target.textContent = (result && result.ok && result.text) || t("logs.empty");
+      target.scrollTop = target.scrollHeight;
+    }, function () { target.textContent = t("logs.empty"); });
+  }
+
+  /* ------------------------------------------------------------- settings */
+  //: The settings form is its own document (settings.html) hosted in this page: the bridge below
+  //: is the shape settings.js expects (`state`/`save`/`action` returning a JSON string), so the
+  //: form keeps one implementation for the windowless desktop and for the SPA.
+  function settingsBridge() {
+    if (!window.vaultShell) { return null; }
+    return {
+      state: function () {
+        return window.vaultShell.native("settings_state").then(function (value) {
+          return JSON.stringify(value || {});
+        });
+      },
+      save: function (payload) {
+        return window.vaultShell.native("settings_save", { payload: String(payload || "{}") })
+          .then(function (value) { return JSON.stringify(value || {}); });
+      },
+      action: function (name, argsJson) {
+        return window.vaultShell.native("settings_action", {
+          name: String(name || ""), args: String(argsJson || "{}")
+        }).then(function (value) { return JSON.stringify(value || {}); });
+      },
+      set_dirty: function () { /* the page never closes on its own: nothing to warn */ },
+      close: function () { closeSettings(); }
+    };
+  }
+
+  function closeSettings() {
+    if (window.location.hash.indexOf("#/settings") === 0) {
+      window.location.hash = "#/folder" + (state.cwd || "/");
+      return;
+    }
+    showView("folder");
+  }
+
+  //: settings.html is fetched once and its shell put in this page; its script then runs here, with
+  //: `__settingsBridge` as the bridge it would otherwise get over QWebChannel.
+  function loadSettingsPage(host) {
+    host.textContent = "";
+    var styles = document.createElement("link");
+    styles.rel = "stylesheet";
+    styles.href = "/settings.css";
+    document.head.appendChild(styles);
+    fetch("/settings.html")
+      .then(function (response) { return response.text(); })
+      .then(function (markup) {
+        var doc = new DOMParser().parseFromString(markup, "text/html");
+        //: Everything the page's body holds: the shell *and* its modal (which sits beside it).
+        var children = Array.prototype.slice.call(doc.body.children);
+        if (!children.length) { throw new Error("no settings markup"); }
+        children.forEach(function (node) { host.appendChild(document.importNode(node, true)); });
+        var script = document.createElement("script");
+        script.src = "/settings.js";
+        document.head.appendChild(script);
+      })
+      .catch(function (err) {
+        host.textContent = t("web.native_only");
+        showToast(errorText(err), "error");
+      });
+  }
+
+  //: Built once, in the background: the form is a page of the app and the first open should not
+  //: wait for its markup, its script and its first snapshot.
+  function prewarmSettings() {
+    var host = $("#settings-host");
+    if (!host || host.dataset.loaded || !window.__VAULT_SHELL__ || !window.vaultShell) { return; }
+    window.__settingsBridge = settingsBridge();
+    host.dataset.loaded = "1";
+    loadSettingsPage(host);
+  }
+
+  function showSettings() {
+    showView("settings");
+    window.__settingsBridge = settingsBridge();
+    var host = $("#settings-host");
+    if (!host) { return; }
+    if (!window.__VAULT_SHELL__ || !window.vaultShell) {
+      //: The form writes settings through the shell; a browser tab has no bridge for it.
+      host.textContent = t("web.native_only");
+      return;
+    }
+    if (!host.dataset.loaded) {
+      host.dataset.loaded = "1";
+      host.textContent = t("preview.loading");
+      loadSettingsPage(host);
+      return;
+    }
+    //: Re-opened: the form re-reads the settings, so a change made elsewhere shows up.
+    if (typeof window.__settingsRefresh === "function") { window.__settingsRefresh(); }
+  }
+
+  function openSettings() {
+    if (window.location.hash !== "#/settings") { window.location.hash = "#/settings"; return; }
+    showSettings();
+  }
+
+  //: About is a page of its own now: the native box only had a title and a version.
+  function loadAbout() {
+    showView("about");
+    if (!window.__VAULT_SHELL__ || !window.vaultShell) {
+      ["about-version", "about-python", "about-qt", "about-home"].forEach(function (id) {
+        var el = $("#" + id);
+        if (el) { el.textContent = t("common.dash"); }
+      });
+      return;
+    }
+    window.vaultShell.native("about").then(function (info) {
+      var pairs = {
+        "about-version": info && info.version,
+        "about-python": info && info.python,
+        "about-qt": info && info.qt,
+        "about-home": info && info.home
+      };
+      Object.keys(pairs).forEach(function (id) {
+        var el = $("#" + id);
+        if (el) { el.textContent = pairs[id] || t("common.dash"); }
+      });
+    }, function () { /* the page stays readable without the facts */ });
+  }
+
+  function openAbout() {
+    if (window.location.hash !== "#/about") { window.location.hash = "#/about"; return; }
+    loadAbout();
+  }
+
+  /* ---------------------------------------------------- new credential / card */
+  //: A random password for the form (the vault never sees this step: the user may edit it).
+  function generatePassword(length) {
+    var alphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^&*-_=+";
+    var out = "";
+    var bytes = new Uint32Array(Math.max(8, length || 20));
+    window.crypto.getRandomValues(bytes);
+    for (var i = 0; i < bytes.length; i += 1) { out += alphabet.charAt(bytes[i] % alphabet.length); }
+    return out;
+  }
+
+  //: One modal built from a field list, so the two forms share their look and their validation.
+  function promptForm(titleKey, spec, submitKey) {
+    return new Promise(function (resolve) {
+      var modal = buildModal(t(titleKey));
+      openModal(modal.root);
+      var grid = document.createElement("div");
+      grid.className = "form-grid";
+      modal.body.appendChild(grid);
+      var fields = {};
+      var inputs = [];
+      spec.forEach(function (item) {
+        var row = document.createElement("label");
+        row.className = "field-row" + (item.wide ? " field-row--wide" : "");
+        var caption = document.createElement("span");
+        caption.className = "field-label" + (item.required ? " required" : "");
+        caption.textContent = t(item.label);
+        var line = document.createElement("span");
+        line.className = "field-line";
+        var input;
+        if (item.type === "textarea") {
+          input = document.createElement("textarea");
+          input.rows = 2;
+        } else {
+          input = document.createElement("input");
+          input.type = item.type === "password" ? "password" : "text";
+        }
+        input.dir = "auto";
+        input.autocomplete = "off";
+        line.appendChild(input);
+        if (item.type === "password") {
+          var reveal = document.createElement("button");
+          reveal.type = "button";
+          reveal.className = "field-action";
+          reveal.textContent = t("web.password_show");
+          reveal.addEventListener("click", function () {
+            var shown = input.type === "text";
+            input.type = shown ? "password" : "text";
+            reveal.textContent = t(shown ? "web.password_show" : "web.password_hide");
+          });
+          var make = document.createElement("button");
+          make.type = "button";
+          make.className = "field-action";
+          make.textContent = t("credential.generate_password");
+          make.addEventListener("click", function () {
+            input.value = generatePassword(20);
+            input.type = "text";
+            reveal.textContent = t("web.password_hide");
+          });
+          line.appendChild(reveal);
+          line.appendChild(make);
+        }
+        row.appendChild(caption);
+        row.appendChild(line);
+        grid.appendChild(row);
+        fields[item.key] = input;
+        inputs.push(input);
+      });
+      var hint = document.createElement("p");
+      hint.className = "hint error";
+      hint.hidden = true;
+      modal.body.appendChild(hint);
+
+      var ok = document.createElement("button");
+      ok.type = "button";
+      ok.className = "primary";
+      ok.textContent = t(submitKey || "web.create");
+      var cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.textContent = t("web.cancel");
+      modal.actions.appendChild(cancel);
+      modal.actions.appendChild(ok);
+
+      function close(values) {
+        if (modal.root.parentNode) { modal.root.parentNode.removeChild(modal.root); }
+        resolve(values);
+      }
+      function submit() {
+        var values = {};
+        var missing = null;
+        var missingKey = null;
+        spec.forEach(function (item) {
+          values[item.key] = String(fields[item.key].value || "").trim();
+          if (item.required && !values[item.key] && !missing) {
+            missing = item.label;
+            missingKey = item.key;
+          }
+        });
+        if (missing) {
+          hint.hidden = false;
+          hint.textContent = t("web.field_required", { field: t(missing) });
+          if (missingKey) { fields[missingKey].focus(); }
+          return;
+        }
+        close(values);
+      }
+      ok.addEventListener("click", submit);
+      cancel.addEventListener("click", function () { close(null); });
+      modal.root.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape") { ev.preventDefault(); close(null); }
+        else if (ev.key === "Enter" && ev.target.tagName !== "TEXTAREA") { ev.preventDefault(); submit(); }
+      });
+      if (inputs.length) { window.setTimeout(function () { inputs[0].focus(); }, 0); }
+    });
+  }
+
+  //: The entry itself is written by the shell (one rule builds the body, in Python) and opened.
+  function createEntry(action, values) {
+    if (!window.__VAULT_SHELL__ || !window.vaultShell) {
+      showToast(t("web.native_only"), "warn");
+      return;
+    }
+    window.vaultShell.native(action, values).then(function (result) {
+      showToast(result && result.ok ? t("web.created") : t("web.create_failed"),
+                result && result.ok ? "ok" : "error");
+    }, function () { showToast(t("web.create_failed"), "error"); });
+  }
+
+  function askCredential() {
+    return promptForm("credential.new_title", [
+      { key: "site", label: "credential.site", required: true },
+      { key: "category", label: "credential.category" },
+      { key: "username", label: "credential.username" },
+      { key: "password", label: "credential.password", type: "password" },
+      { key: "url", label: "credential.url" },
+      { key: "otp", label: "credential.otp" },
+      { key: "notes", label: "credential.notes", type: "textarea", wide: true }
+    ], "web.create").then(function (values) {
+      if (values) { createEntry("new_credential", values); }
+    });
+  }
+
+  function askCard() {
+    return promptForm("card.new_title", [
+      { key: "bank", label: "card.bank", required: true },
+      { key: "number", label: "card.number" },
+      { key: "expiry", label: "card.expiry" },
+      { key: "cvv2", label: "card.cvv2", type: "password" },
+      { key: "pin2", label: "card.pin2", type: "password" },
+      { key: "account", label: "card.account" },
+      { key: "sheba", label: "card.sheba" },
+      { key: "holder", label: "card.holder" },
+      { key: "notes", label: "card.notes", type: "textarea", wide: true }
+    ], "web.create").then(function (values) {
+      if (values) { createEntry("new_card", values); }
+    });
+  }
+
+  function openLogs() {
+    if (window.location.hash !== "#/logs") { window.location.hash = "#/logs"; return; }
+    loadLogs();
+  }
+
+  function openTags() {
+    if (window.location.hash !== "#/tags") { window.location.hash = "#/tags"; return; }
+    renderTagChips();
+    showView("tags");
+  }
+
+  //: The search page starts with what the box is for; the first query replaces the line.
+  function showSearch() {
+    showView("search");
+    var status = $("#search-status");
+    if (status && !status.textContent) { status.textContent = t("web.search_in_sidebar"); }
+  }
+
+  function openSearch() {
+    if (window.location.hash !== "#/search") { window.location.hash = "#/search"; return; }
+    showSearch();
+    var box = $("#global-search");
+    if (box) { window.setTimeout(function () { box.focus(); }, 0); }
   }
 
   function webRefresh() {
@@ -1174,7 +1479,7 @@
     all.className = "crumb";
     all.textContent = t("web.tags_heading");
     all.title = t("web.all_tags_title");
-    all.addEventListener("click", showTagBrowser);
+    all.addEventListener("click", openTags);
     nav.appendChild(all);
     var sep = document.createElement("span");
     sep.className = "crumb-sep";
@@ -1199,13 +1504,11 @@
   }
 
   function navigateFolder(path) {
-    state.revealTree = true;
     closeMobilePanels();
     window.location.hash = "#/folder" + (path === "/" ? "/" : path);
   }
 
   function navigateNote(path) {
-    state.revealTree = true;
     window.location.hash = "#/note" + path;
   }
 
@@ -1224,6 +1527,27 @@
       // A tag listing is a real location, so Back (and a reload) returns to it.
       var tag = decodeURIComponent(hash.slice("#/tag".length)).replace(/^\/+/, "");
       if (tag) { loadTag(tag); }
+      return;
+    }
+    if (hash.indexOf("#/settings") === 0) {
+      showSettings();
+      return;
+    }
+    if (hash.indexOf("#/about") === 0) {
+      loadAbout();
+      return;
+    }
+    if (hash.indexOf("#/logs") === 0) {
+      loadLogs();
+      return;
+    }
+    if (hash.indexOf("#/tags") === 0) {
+      renderTagChips();
+      showView("tags");
+      return;
+    }
+    if (hash.indexOf("#/search") === 0) {
+      showSearch();
       return;
     }
     if (hash.indexOf("#/folder/") === 0) {
@@ -1368,10 +1692,13 @@
       var isDue = due.indexOf(card) >= 0;
       var li = document.createElement("li");
       li.className = "excerpt-card";
-      var text = document.createElement("p");
+      //: A passage is a piece of markdown too: the standard renderer wraps each paragraph with its
+      //: own direction, so English lines sit left and Persian lines right inside one card.
+      var text = document.createElement("div");
       text.className = "excerpt-text";
-      text.dir = blockDir(card.text || card.heading || "");
-      text.textContent = card.text || t("learn.excerpt_empty");
+      text.innerHTML = renderMarkdown(card.text || t("learn.excerpt_empty"), card.path);
+      hydrateCodeBlocks(text);
+      hydrateImages(text);
       var meta = document.createElement("p");
       meta.className = "meta excerpt-source";
       var parts = [t("learn.excerpt_from", { name: displayName({ name: card.name }) })];
@@ -1703,7 +2030,6 @@
     tellShellFolder(state.cwd);
     return call("vault.list_folder", { path: state.cwd }).then(function (result) {
       renderBreadcrumbs($("#folder-crumbs"), state.cwd, navigateFolder);
-      renderTree();
       renderFolderView(result.entries);
       if (result.note !== undefined && result.note !== null) {
         $("#folder-note-input") && ($("#folder-note-input").value = result.note);
@@ -2341,7 +2667,9 @@
     var textarea = kind === "folder" ? $("#folder-note-input") : $("#file-note-input");
     if (!root) { return; }
     var key = kind + ":" + path;
-    if (noteVisual.key === key) { return; }
+    //: The same note may have been changed elsewhere (a sync, the phone): a key that matches but a
+    //: value that does not means the mounted editor is stale, so it is mounted again.
+    if (noteVisual.key === key && String(noteVisual.value || "") === String(value || "")) { return; }
     closeNoteVisual();
     noteVisual.key = key;
     pushBusy();
@@ -2353,6 +2681,7 @@
         dir: document.documentElement.dir === "ltr" ? "ltr" : "rtl",
         labels: visualLabels(),
         onChange: function (markdown) {
+          noteVisual.value = markdown;
           if (noteVisual.timer) { window.clearTimeout(noteVisual.timer); }
           if (textarea) { textarea.value = markdown; }
           noteVisual.pending = { kind: kind, path: path, text: markdown };
@@ -2371,6 +2700,7 @@
       if (!handle) { return; }
       if (noteVisual.key !== key) { try { handle.destroy(); } catch (e) { /* gone */ } return; }
       noteVisual.handle = handle;
+      noteVisual.value = String(value || "");
       root.hidden = false;
       if (textarea) { textarea.hidden = true; }
     }).catch(function (err) {
@@ -2451,7 +2781,8 @@
     try {
       window.vaultShell.native("preview", {
         open: !!state.previewOpen, width: width, noteHeight: noteHeight,
-        sidebarPinned: !!state.sidebarPinned, pinned: !!state.previewPinned
+        sidebarPinned: true, pinned: !!state.previewPinned,
+        sidebarCollapsed: !!state.navCollapsed
       });
     } catch (e) { /* ignore */ }
   }
@@ -2989,7 +3320,8 @@
     var enteringPane = $("#view-" + name);
     if (entering && enteringPane) { enteringPane.scrollTop = 0; }
     state.view = name;
-    ["welcome", "recents", "folder", "note", "search", "tag", "learn"].forEach(function (view) {
+    ["welcome", "recents", "folder", "note", "search", "tags", "tag", "learn", "logs", "about",
+     "settings"].forEach(function (view) {
       var el = $("#view-" + view);
       if (el) { el.hidden = view !== name; }
     });
@@ -2997,10 +3329,6 @@
       clearPreview();
       if (Object.keys(state.multi).length) { clearMulti(); }
     } else if (name === "note" && state.file) {
-      // The tree gains the note's row and expands its ancestors. The note itself is in the
-      // centre; the sidebar only carries its file note (see `.note-only`).
-      state.revealTree = true;
-      renderTree();
       clearPreview();
     } else if (name !== "folder" && name !== "tag" && name !== "search") {
       clearPreview();
@@ -3008,6 +3336,7 @@
     }
     syncNotePane();
     syncPreviewLayout();
+    markNav(name);
     //: The visible breadcrumb follows its own end (the file), in the folder and the note view.
     scrollBreadcrumbsToEnd($("#" + (name === "note" ? "note" : "folder") + "-crumbs"));
   }
@@ -4076,6 +4405,30 @@
       .replace(/&amp;/g, "&");
   }
 
+  //: Notes written elsewhere carry HTML entities; escaping turns `&nbsp;` into `&amp;nbsp;`, which
+  //: then prints as text. Only characters the escaping does not need are decoded back.
+  var NAMED_ENTITIES = {
+    "nbsp": "\u00a0", "hellip": "\u2026", "mdash": "\u2014", "ndash": "\u2013",
+    "copy": "\u00a9", "reg": "\u00ae", "trade": "\u2122", "zwnj": "\u200c", "zwj": "\u200d",
+    "lrm": "\u200e", "rlm": "\u200f", "laquo": "\u00ab", "raquo": "\u00bb", "shy": "\u00ad",
+    "times": "\u00d7", "divide": "\u00f7", "deg": "\u00b0", "middot": "\u00b7"
+  };
+
+  function decodeEntities(escaped) {
+    return String(escaped).replace(/&amp;(#x?[0-9a-f]+|[a-z]+);/gi, function (match, name) {
+      if (name.charAt(0) === "#") {
+        var code = name.charAt(1).toLowerCase() === "x"
+          ? parseInt(name.slice(2), 16)
+          : parseInt(name.slice(1), 10);
+        if (!code || code > 0x10ffff) { return match; }
+        var char = String.fromCodePoint(code);
+        return /[&<>"']/.test(char) ? match : char;
+      }
+      var value = NAMED_ENTITIES[name.toLowerCase()];
+      return value === undefined ? match : value;
+    });
+  }
+
   function stripWrappers(src) {
     // Markdown allows <...> around a path, and quotes sneak in from exports.
     // renderMarkdown escapes the body *before* inlineMarkdown runs, so a mirror-style reference
@@ -4230,7 +4583,7 @@
       function (m, src) { return "![](" + src.replace(/\s+/g, "") + ")"; });
     source = source.replace(/<img[^>]*?\bsrc\s*=\s*["']?([^"'>\s]+)["']?[^>]*>/gi,
       function (m, src) { return "![](" + src.trim() + ")"; });
-    var lines = escapeHtml(source).split(/\r?\n/);
+    var lines = decodeEntities(escapeHtml(source)).split(/\r?\n/);
     var html = [];
     var inCode = false;
     var fenceIndent = 0;
@@ -4924,12 +5277,6 @@
         banner.hidden = true;
       }
     }
-    ["#btn-sync", "#btn-sync-side"].forEach(function (selector) {
-      var button = $(selector);
-      if (!button) { return; }
-      button.disabled = !sync.configured;
-      button.title = sync.configured ? t("web.sync_now") : t("sync.not_configured");
-    });
     renderSyncProgress(sync.job);
     // Resume polling if a sync is already running (e.g. the tab was reloaded).
     if (sync.job && sync.job.running && !state.syncTimer) {
@@ -5180,7 +5527,6 @@
     state.learning = { due: [], upcoming: [], count: 0 };
     state.learnCard = null;
     state.learnBodyPath = null;
-    $("#folder-tree").textContent = "";
     // The tag chips render into a panel that may not exist in the current layout.
     var tagChips = $("#tag-chips");
     if (tagChips) { tagChips.textContent = ""; }
@@ -5349,20 +5695,8 @@
   }
 
   /* -------------------------------------------------------------- wiring */
-  function openMobile(panelId) {
-    var panel = $(panelId);
-    if (!panel) { return; }
-    panel.classList.add("open");
-    var backdrop = $("#mobile-backdrop");
-    //: The dim backdrop belongs to the phone drawer; a floating sidebar on the desktop stays
-    //: readable over the page instead of darkening everything behind it.
-    if (backdrop) { backdrop.hidden = window.innerWidth > 860; }
-  }
-
   function closeMobilePanels() {
-    $$(".panel").forEach(function (el) { el.classList.remove("open"); });
-    var backdrop = $("#mobile-backdrop");
-    if (backdrop) { backdrop.hidden = true; }
+    closeNav();
   }
 
   function bind() {
@@ -5389,46 +5723,37 @@
         try { $("#token-input").focus(); } catch (e) { /* ignore */ }
       });
     }
-    $("#btn-lock").addEventListener("click", function () {
-      request("POST", "/api/session/lock", {}).then(function () { handleLockEvent(); });
+    $$(".nav-item").forEach(function (item) {
+      item.addEventListener("click", function () { navGo(item.getAttribute("data-nav")); });
     });
-    var syncButton = $("#btn-sync");
-    if (syncButton) { syncButton.addEventListener("click", doSync); }
-    var sideSync = $("#btn-sync-side");
-    if (sideSync) { sideSync.addEventListener("click", doSync); }
+    var navToggle = $("#btn-nav-collapse");
+    if (navToggle) { navToggle.addEventListener("click", function () { setNavCollapsed(!state.navCollapsed); }); }
+    var logFile = $("#log-file");
+    if (logFile) { logFile.addEventListener("change", loadLogs); }
+    var logRefresh = $("#btn-log-refresh");
+    if (logRefresh) { logRefresh.addEventListener("click", loadLogs); }
+    var newButton = $("#btn-new");
+    if (newButton) { newButton.addEventListener("click", function () { toggleMenu("#new-menu", "#btn-new"); }); }
+    var newMenu = $("#new-menu");
+    if (newMenu) {
+      newMenu.addEventListener("click", function (ev) {
+        var entry = ev.target.closest("[data-fab]");
+        if (entry) { fabGo(entry.getAttribute("data-fab")); }
+      });
+    }
+    var folderNew = $("#btn-folder-new");
+    if (folderNew) {
+      folderNew.addEventListener("click", function () { closeMenus(); askNewFolder(); });
+    }
     var takeButton = $("#btn-take-control");
     if (takeButton) { takeButton.addEventListener("click", doTakeControl); }
     $("#btn-theme").addEventListener("click", toggleTheme);
-    var folderTab = $("#tab-folders");
-    if (folderTab) { folderTab.addEventListener("click", function () { setSidebarTab("folders"); }); }
-    var tagTab = $("#tab-tags");
-    if (tagTab) { tagTab.addEventListener("click", function () { setSidebarTab("tags"); }); }
-    var searchTab = $("#tab-search");
-    if (searchTab) { searchTab.addEventListener("click", function () { setSidebarTab("search"); }); }
     var tagSearch = $("#tag-search");
     if (tagSearch) { tagSearch.addEventListener("input", renderTagChips); }
     try {
-      setSidebarTab(localStorage.getItem("vault_sidebar_tab") || "folders");
-    } catch (e) { setSidebarTab("folders"); }
-    var pinButton = $("#btn-pin-sidebar");
-    if (pinButton) {
-      pinButton.addEventListener("click", function () { setSidebarPinned(!state.sidebarPinned); });
-    }
-    try {
-      state.sidebarPinned = localStorage.getItem("vault_sidebar_pinned") !== "0";
-    } catch (e) { state.sidebarPinned = true; }
-    try {
       state.previewPinned = localStorage.getItem("vault_preview_pinned") !== "0";
     } catch (e) { state.previewPinned = true; }
-    applySidebarMode();
-    var backButton = $("#btn-back");
-    if (backButton) {
-      backButton.addEventListener("click", function () {
-        //: The browser's own history, exactly like its Back button; a fresh view falls back home.
-        if (window.history.length > 1) { window.history.back(); }
-        else { window.location.hash = "#/folder/"; }
-      });
-    }
+    applyPreviewMode();
     var editorPreview = $("#btn-editor-preview");
     if (editorPreview) {
       editorPreview.addEventListener("click", function () {
@@ -5460,31 +5785,18 @@
     var multiClear = $("#btn-multi-clear");
     if (multiClear) { multiClear.addEventListener("click", clearMulti); }
     syncPreviewLayout();
-    if (window.__VAULT_SHELL__ && window.vaultShell) {
-      // Native-only surfaces stay one click away: settings, the Joplin importer and the activity
-      // log are Qt dialogs (they need the filesystem and the tray), not page panels.
-      var settingsButton = $("#btn-settings");
-      if (settingsButton) {
-        settingsButton.hidden = false;
-        settingsButton.addEventListener("click", function () {
-          window.vaultShell.native("settings");
-        });
-      }
+    var settingsButton = $("#btn-settings");
+    if (settingsButton) {
+      settingsButton.addEventListener("click", function () { openSettings(); });
     }
     $("#global-search-form").addEventListener("submit", function (ev) {
       ev.preventDefault();
       runSearch();
     });
-    $("#btn-refresh").addEventListener("click", function () { loadIndex(); loadFolder(state.cwd); });
-    $("#btn-menu").addEventListener("click", function () {
-      var panel = $("#panel-left");
-      if (panel && panel.classList.contains("open")) { closeMobilePanels(); } else { openMobile("#panel-left"); }
-    });
+    $("#btn-menu").addEventListener("click", toggleNav);
     var backdrop = $("#mobile-backdrop");
-    if (backdrop) { backdrop.addEventListener("click", closeMobilePanels); }
+    if (backdrop) { backdrop.addEventListener("click", closeNav); }
     $("#global-search-form").addEventListener("submit", function (ev) { ev.preventDefault(); runSearch(); });
-    var recentsButton = $("#btn-recents");
-    if (recentsButton) { recentsButton.addEventListener("click", showRecents); }
     var spotlightInput = $("#spotlight-input");
     var spotlightBox = $("#spotlight");
     if (spotlightBox) {
@@ -5522,40 +5834,6 @@
         }
       });
     }
-    var appMenuButton = $("#btn-app-menu");
-    if (appMenuButton) {
-      appMenuButton.addEventListener("click", function () {
-        var rect = appMenuButton.getBoundingClientRect();
-        var menu = $("#app-menu");
-        if (menu) {
-          //: A floating card under its button, kept inside the window (RTL or not).
-          menu.style.top = Math.round(rect.bottom + 6) + "px";
-          menu.style.left = Math.round(Math.max(8, Math.min(rect.left, window.innerWidth - 240))) + "px";
-        }
-        toggleMenu("#app-menu", "#btn-app-menu");
-      });
-    }
-    var appMenu = $("#app-menu");
-    if (appMenu) {
-      appMenu.addEventListener("click", function (ev) {
-        var entry = ev.target.closest("[data-menu-action]");
-        if (entry) { runAppMenu(entry.getAttribute("data-menu-action")); }
-      });
-    }
-    document.addEventListener("click", function (ev) {
-      if (ev.target.closest("#app-menu") || ev.target.closest("#btn-app-menu") ||
-          ev.target.closest("#new-menu") || ev.target.closest("#btn-new-menu")) { return; }
-      closeMenus();
-    });
-    //: A floating sidebar closes when the page outside it is clicked (pinned it is part of the
-    //: layout, so there is nothing to dismiss).
-    document.addEventListener("click", function (ev) {
-      if (state.sidebarPinned) { return; }
-      var panel = $("#panel-left");
-      if (!panel || !panel.classList.contains("open")) { return; }
-      if (panel.contains(ev.target) || ev.target.closest("#btn-menu")) { return; }
-      closeMobilePanels();
-    });
     //: The same model for the preview: unpinned it floats, and a click outside it puts it away.
     //: A click on a list row is the preview's own input (it selects and previews), so it counts as
     //: inside; the panel's own pin/close buttons are inside as well.
@@ -5612,12 +5890,6 @@
         if (entry && entry.path) { navigateNote(entry.path); }
       }
     });
-    ["#btn-new-note", "#btn-new-note-side"].forEach(function (selector) {
-      var button = $(selector);
-      if (button) {
-        button.addEventListener("click", function () { closeMenus(); askNewNote(); });
-      }
-    });
     $$(".breadcrumbs").forEach(function (nav) {
       nav.addEventListener("wheel", function (ev) {
         if (Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) { return; }
@@ -5626,20 +5898,6 @@
         ev.preventDefault();
       }, { passive: false });
     });
-    var newOpen = $("#btn-new-menu");
-    if (newOpen) { newOpen.addEventListener("click", function () { toggleMenu("#new-menu", "#btn-new-menu"); }); }
-    var newFolderButton = $("#btn-new-folder");
-    if (newFolderButton) {
-      newFolderButton.addEventListener("click", function () { closeMenus(); askNewFolder(); });
-    }
-    var newCredential = $("#btn-new-credential");
-    if (newCredential) {
-      newCredential.addEventListener("click", function () { runAppMenu("new_credential"); });
-    }
-    var newCard = $("#btn-new-card");
-    if (newCard) {
-      newCard.addEventListener("click", function () { runAppMenu("new_card"); });
-    }
     var imageInput = $("#image-input");
     if (imageInput) {
       imageInput.addEventListener("change", function () {
@@ -5672,8 +5930,6 @@
     $("#btn-note-edit-top").addEventListener("click", enterEditMode);
     var learnTop = $("#btn-note-learn-top");
     if (learnTop) { learnTop.addEventListener("click", toggleNoteLearning); }
-    var learnOpen = $("#btn-learn");
-    if (learnOpen) { learnOpen.addEventListener("click", navigateLearn); }
     $("#btn-learn-reveal").addEventListener("click", toggleReveal);
     $("#btn-learn-seen").addEventListener("click", markLearnSeen);
     $("#btn-learn-reset").addEventListener("click", resetLearnCard);
@@ -5780,12 +6036,6 @@
       });
     }
     $("#btn-visual").addEventListener("click", function () { toggleVisualEditor(); });
-    $("#btn-preview").addEventListener("click", function () {
-      if (!state.file || state.file.sensitivity !== "normal") { return; }
-      if (visual.on) { return; }   // the visual editor is already the live preview
-      state.preview = !state.preview;
-      updatePreview();
-    });
     $("#level-select").addEventListener("change", function (ev) { changeLevel(ev.target.value); });
     var noteInput = $("#folder-note-input");
     if (noteInput) {
@@ -5840,15 +6090,15 @@
         ev.preventDefault();
         saveFile(true);
       }
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "l") { ev.preventDefault(); $("#btn-lock").click(); }
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "l") { ev.preventDefault(); navGo("lock"); }
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
         ev.preventDefault(); openSpotlight(); return;
       }
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "f") {
-        ev.preventDefault(); focusSearchTab();
+        ev.preventDefault(); openSearch();
       }
       if (ev.key === "/" && document.activeElement.tagName !== "INPUT" && document.activeElement.tagName !== "TEXTAREA") {
-        ev.preventDefault(); focusSearchTab();
+        ev.preventDefault(); openSearch();
       }
     });
     ["click", "keydown", "mousemove"].forEach(function (name) {
@@ -5891,6 +6141,8 @@
     try { state.visualDefault = localStorage.getItem(VISUAL_KEY) === "1"; } catch (e) { /* ignore */ }
     applyDirection();
     applyTheme();
+    iconSetPreference();
+    paintIcons();
     readTokenFromHash();
     try { state.token = state.token || sessionStorage.getItem(TOKEN_KEY) || ""; } catch (e) { /* ignore */ }
     bind();
@@ -5950,19 +6202,16 @@
     selectRow: function (index) { selectIndex(Number(index) || 0); },
     setLanguage: setLanguage,
     setCalendar: setCalendar,
-    setPreviewPrefs: function (open, width, noteHeight, sidebarPinned, pinned) {
+    setPreviewPrefs: function (open, width, noteHeight, sidebarPinned, pinned, collapsed) {
+      if (typeof collapsed === "boolean") { state.navCollapsed = collapsed; applyNavCollapsed(); }
       if (typeof open === "boolean") { state.previewOpen = open; }
       if (typeof pinned === "boolean") { state.previewPinned = pinned; }
       if (typeof width === "number" && width > 0) { applyPreviewWidth(width); }
       if (typeof noteHeight === "number" && noteHeight > 0) { applyNoteHeight(noteHeight); }
-      if (typeof sidebarPinned === "boolean") {
-        state.sidebarPinned = sidebarPinned;
-        applySidebarMode();
-        if (!sidebarPinned) { closeMobilePanels(); }
-      }
       syncPreviewLayout();
     },
     setFont: setFont,
+    setIconSet: function (name) { applyIconSet(name); },
     setVisualEditorDefault: function (on) { state.visualDefault = !!on; },
     visualEditorDefault: function () { return !!state.visualDefault; },
     setTheme: function (mode) {
@@ -5971,6 +6220,8 @@
       try { localStorage.setItem(THEME_KEY, state.theme); } catch (e) { /* ignore */ }
     },
     focusSearch: function () { var box = $("#global-search"); if (box) { box.focus(); } },
+    openSettings: openSettings,
+    closeSettings: closeSettings,
     currentFolder: function () { return state.cwd || "/"; }
   };
   if (window.__VAULT_SHELL__) {

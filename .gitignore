@@ -16,3 +16,5 @@ docs/reports/*.md
 # src/vault/webui/vendor/milkdown-editor.js, which is what the SPA actually serves.
 tools/milkdown-editor/node_modules/
 tools/milkdown-editor/dist/
+mfm.json
+.mfm.json

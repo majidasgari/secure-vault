@@ -447,6 +447,7 @@ class SettingsBridgeTest(unittest.TestCase):
             "calendar": "gregorian",
             "font": "",
             "start_minimized": True,
+            "frameless": True,
             "auto_lock_seconds": 600,
             "default_sensitivity": "secret",
             "semantic": {
@@ -483,7 +484,10 @@ class SettingsBridgeTest(unittest.TestCase):
         self.assertEqual(written["default_sensitivity"], "secret")
         self.assertEqual(written["sync"]["access_key"], "AK")
         self.assertEqual(written["browser"]["save_enabled"], False)
-        self.assertEqual(self.controller.ui_options, [("start_minimized", True)])
+        self.assertEqual(
+            self.controller.ui_options,
+            [("start_minimized", True), ("frameless", True)],
+        )
 
     def test_a_vector_cache_inside_the_vault_is_refused(self) -> None:
         """The DB path may not live inside the synced vault."""

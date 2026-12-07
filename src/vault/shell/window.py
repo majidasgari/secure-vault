@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import json
 import logging
+import platform
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QByteArray, QTimer, QUrl, Signal, Qt
+from PySide6.QtCore import QByteArray, QEvent, QTimer, QUrl, Signal, Qt
 from PySide6.QtGui import QAction, QColor, QGuiApplication, QIcon, QImage, QKeySequence
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import (
@@ -35,7 +36,8 @@ from PySide6.QtWidgets import (
     QStatusBar,
 )
 
-from ..config import app_paths
+from .. import __version__
+from ..config import app_paths, user_state_dir
 from ..util import normalize_logical_path
 from ..ui import i18n, notifications, theme
 from . import scheme
@@ -50,8 +52,39 @@ APP_URL = "vault://app/index.html"
 #: Preferences key for the window geometry in ``ui.json``.
 GEOMETRY_KEY = "shell_geometry"
 
+#: Preferences key for "no system title bar" in ``ui.json`` (on by default: the page draws the
+#: window, as in the other desktop apps). Settings → General turns it off.
+FRAMELESS_KEY = "frameless"
+
+#: Corner radius of the frameless window, in CSS pixels. The page rounds itself with it.
+WINDOW_RADIUS = 12
+
 #: File-dialog filters for downloads made from the page.
 DOWNLOAD_FILTER = "All files (*)"
+
+
+def _pyside_version() -> str:
+    """Return the Qt binding's version for the About page."""
+    try:
+        import PySide6
+
+        return str(PySide6.__version__)
+    except Exception:  # noqa: BLE001 - cosmetic
+        return "?"
+
+
+def _edge_flags(spec: str) -> Qt.Edge:
+    """Turn ``"left top"`` (from the page) into the edges a system resize starts from."""
+    flags = Qt.Edge(0)
+    for name, edge in (
+        ("left", Qt.Edge.LeftEdge),
+        ("top", Qt.Edge.TopEdge),
+        ("right", Qt.Edge.RightEdge),
+        ("bottom", Qt.Edge.BottomEdge),
+    ):
+        if name in spec:
+            flags |= edge
+    return flags
 
 
 class UrlGuard(QWebEngineUrlRequestInterceptor):
@@ -93,7 +126,11 @@ class ShellWindow(QMainWindow):
         super().__init__(parent)
         self.controller = controller
         self._quitting = False
+        #: No system title bar: the page draws the window (and its rounded corners) itself.
+        self.frameless = bool(controller.config.data.get(FRAMELESS_KEY, True))
         self._current_path: str | None = None
+        #: Built on the first settings-visit (the form lives in the page, its bridge lives here).
+        self._settings_api: Any = None
         #: Last folder the page reported (used by "new note" from the menu/tray).
         self.current_folder = "/"
         self._downloads: dict[int, Any] = {}
@@ -140,12 +177,9 @@ class ShellWindow(QMainWindow):
         profile.downloadRequested.connect(self._on_download)
         self.page.printRequested.connect(self._on_print_requested)
 
-        background = theme.colors().get("bg", "#17181c")
-        #: The page background is the theme colour, not transparent: a transparent page shows
-        #: whatever the window paints behind it, and that surface was fixed at construction —
-        #: switching dark→light left a black band above the page.
-        self.page.setBackgroundColor(QColor(background))
-        self.setStyleSheet(f"QMainWindow {{ background: {background}; }}")
+        #: Frameless or not decides whether anything may paint behind the page (see
+        #: ``_apply_chrome``); the theme colour is re-applied there too, on every theme change.
+        self._apply_chrome()
 
         self.bridge = VaultBridge(self.api, self._native, self)
         self.channel = QWebChannel(self.page)
@@ -172,6 +206,12 @@ class ShellWindow(QMainWindow):
         self._js(
             "window.vaultShellApp && window.vaultShellApp.setFont(%s)" % json.dumps(family or "")
         )
+
+    def set_icon_set(self, name: str) -> str:
+        """Apply the icon set the settings page chose (a page preference, kept in ui.json)."""
+        chosen = name if name in ("line", "bold", "duotone") else "line"
+        self._js("window.vaultShellApp && window.vaultShellApp.setIconSet(%s)" % json.dumps(chosen))
+        return chosen
 
     def set_calendar(self, mode: str) -> None:
         """Apply the application's calendar choice to the page."""
@@ -228,15 +268,18 @@ class ShellWindow(QMainWindow):
         )
         preview = (self.controller.config.data.get("preview") or {})
         self.page.runJavaScript(
-            "window.vaultShellApp && window.vaultShellApp.setPreviewPrefs(%s, %s, %s, %s, %s)"
+            "window.vaultShellApp && window.vaultShellApp.setPreviewPrefs(%s, %s, %s, %s, %s, %s)"
             % (
                 "true" if preview.get("open", True) else "false",
                 int(preview.get("width") or 0),
                 int(preview.get("noteHeight") or 0),
                 "true" if preview.get("sidebarPinned", True) else "false",
                 "true" if preview.get("pinned", True) else "false",
+                "true" if preview.get("sidebarCollapsed", False) else "false",
             )
         )
+        self.set_icon_set(str(self.controller.config.data.get("icon_set", "line")))
+        self._push_chrome()
 
     def _poll_dirty(self) -> None:
         """Keep the page's unsaved-changes flag in sync (closing the window must ask)."""
@@ -300,6 +343,12 @@ class ShellWindow(QMainWindow):
     # ------------------------------------------------------------------- native
     def _native(self, name: str, args: dict[str, Any]) -> Any:
         """Run one native action requested by the page."""
+        if name == "window":
+            return self._window_action(args)
+        if name == "logs":
+            return self._native_logs(args)
+        if name in ("settings_state", "settings_save", "settings_action"):
+            return self._native_settings(name, args)
         if name == "open":
             return self._native_open(str(args.get("path") or ""))
         if name == "folder":
@@ -359,6 +408,8 @@ class ShellWindow(QMainWindow):
                 preview["sidebarPinned"] = bool(args.get("sidebarPinned"))
             if isinstance(args.get("pinned"), bool):
                 preview["pinned"] = bool(args.get("pinned"))
+            if isinstance(args.get("sidebarCollapsed"), bool):
+                preview["sidebarCollapsed"] = bool(args.get("sidebarCollapsed"))
             try:
                 self.controller.config.save()
             except Exception:  # noqa: BLE001 - persistence is best effort
@@ -374,12 +425,6 @@ class ShellWindow(QMainWindow):
             return {"ok": True}
         if name == "new_folder":
             QTimer.singleShot(0, self.controller.new_folder)
-            return {"ok": True}
-        if name == "new_credential":
-            QTimer.singleShot(0, self.controller.new_credential)
-            return {"ok": True}
-        if name == "new_card":
-            QTimer.singleShot(0, self.controller.new_card)
             return {"ok": True}
         if name == "quit":
             QTimer.singleShot(0, self.controller.quit)
@@ -403,8 +448,26 @@ class ShellWindow(QMainWindow):
             QTimer.singleShot(0, self.controller.import_vault)
             return {"ok": True}
         if name == "about":
-            QTimer.singleShot(0, self.controller.about)
-            return {"ok": True}
+            #: The page draws its own About screen; it only needs the facts.
+            return {
+                "ok": True,
+                "version": __version__,
+                "python": platform.python_version(),
+                "qt": _pyside_version(),
+                "home": str(getattr(self.controller, "home", "") or ""),
+            }
+        if name in ("new_credential", "new_card"):
+            creator = getattr(self.controller, name, None)
+            if not callable(creator):
+                return {"ok": False, "error": "unsupported"}
+            values = dict(args or {})
+            try:
+                #: No fields means "ask the desktop dialog" (the tray and the native menu).
+                path = creator(values or None)
+            except Exception:  # noqa: BLE001 - report in the page, never crash the shell
+                LOG.exception("could not create a %s entry", name)
+                return {"ok": False, "error": "failed"}
+            return {"ok": bool(path), "path": path or ""}
         if name == "log":
             QTimer.singleShot(0, self.controller.open_log_file)
             return {"ok": True}
@@ -437,6 +500,56 @@ class ShellWindow(QMainWindow):
                 return {"ok": bool(QDesktopServices.openUrl(QUrl(url)))}
             return {"ok": False}
         return {"ok": False, "error": "unknown_action"}
+
+    def _settings_bridge(self) -> Any:
+        """The settings page's own bridge, reused: only its close()/window belong to a panel."""
+        bridge = getattr(self, "_settings_api", None)
+        if bridge is None:
+            from .settingswindow import SettingsBridge
+
+            bridge = SettingsBridge(self.controller, self)
+            self._settings_api = bridge
+        return bridge
+
+    def _native_settings(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """Answer the settings form hosted inside this page (settings.html in an iframe)."""
+        bridge = self._settings_bridge()
+        try:
+            if name == "settings_state":
+                return json.loads(bridge.state())
+            if name == "settings_save":
+                return json.loads(bridge.save(str(args.get("payload") or "{}")))
+            return json.loads(
+                bridge.action(str(args.get("name") or ""), str(args.get("args") or "{}"))
+            )
+        except Exception:  # noqa: BLE001 - report in the form, never crash the shell
+            LOG.exception("the settings form failed (%s)", name)
+            return {"ok": False, "error": "failed"}
+
+    def show_settings(self) -> None:
+        """Open the settings view in this page (the tray and the native menu land here too)."""
+        self._js("window.vaultShellApp && window.vaultShellApp.openSettings()")
+
+    def _native_logs(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Return the tail of one log file so the page can show it (the file stays native).
+
+        The page has no filesystem access at all, so this is the only way to see the log inside the
+        app; the level here is the app's own log, which the «open log file» action already exposes.
+        """
+        name = "daemon" if str(args.get("file") or "") == "daemon" else "gui"
+        try:
+            lines = max(50, min(5000, int(args.get("lines") or 500)))
+        except (TypeError, ValueError):
+            lines = 500
+        path = user_state_dir() / f"{name}.log"
+        try:
+            with path.open("rb") as handle:
+                handle.seek(0, 2)
+                handle.seek(max(0, handle.tell() - 256 * 1024))
+                chunk = handle.read().decode("utf-8", "replace")
+        except OSError:
+            return {"ok": False, "error": "missing"}
+        return {"ok": True, "name": path.name, "text": "\n".join(chunk.splitlines()[-lines:])}
 
     def _native_open(self, path: str) -> dict[str, Any]:
         """Open ``path`` for the page: the native viewer for secret levels, the page otherwise."""
@@ -623,12 +736,7 @@ class ShellWindow(QMainWindow):
 
     def refresh_theme(self) -> None:
         """Apply the application theme to the page **and the native surface around it**."""
-        background = theme.colors().get("bg", "#17181c")
-        self.setStyleSheet(f"QMainWindow {{ background: {background}; }}")
-        try:
-            self.page.setBackgroundColor(QColor(background))
-        except Exception:  # noqa: BLE001 - cosmetic
-            pass
+        self._apply_chrome()
         menu = self.menuBar()
         if menu is not None:
             menu.setAutoFillBackground(True)
@@ -699,6 +807,82 @@ class ShellWindow(QMainWindow):
             return bool(self.restoreGeometry(QByteArray.fromBase64(raw.encode("ascii"))))
         except Exception:  # noqa: BLE001 - a corrupt geometry is not fatal
             return False
+
+    # --------------------------------------------------------------------- chrome
+    def _apply_chrome(self) -> None:
+        """Pick the OS frame or the frameless card: flags, transparency, page background."""
+        if bool(self.windowFlags() & Qt.WindowType.FramelessWindowHint) != self.frameless:
+            #: Changing a window flag recreates the native window and hides it, so only when it
+            #: really differs (``refresh_theme`` calls this on every theme change).
+            self.setWindowFlag(Qt.WindowType.FramelessWindowHint, self.frameless)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, self.frameless)
+        #: Frameless: nothing paints behind the page. The rounding is the page's own CSS radius,
+        #: so the corners are only round where the window itself is transparent. With the OS
+        #: frame the page is the theme colour instead — a transparent page there shows whatever
+        #: the window painted at construction (a dark band survived a switch to light).
+        background = "transparent" if self.frameless else theme.colors().get("bg", "#17181c")
+        self.setStyleSheet(f"QMainWindow {{ background: {background}; }}")
+        try:
+            self.page.setBackgroundColor(
+                QColor(Qt.GlobalColor.transparent) if self.frameless else QColor(background)
+            )
+        except Exception:  # noqa: BLE001 - cosmetic
+            pass
+
+    def apply_chrome(self) -> None:
+        """Switch the frame from Settings, without a restart."""
+        self.frameless = bool(self.controller.config.data.get(FRAMELESS_KEY, True))
+        maximized = self.isMaximized()
+        self._apply_chrome()
+        if self.isVisible():
+            self.show()  # the new flags only take effect on the next show
+            if maximized:
+                self.showMaximized()
+        self._push_chrome()
+
+    def _push_chrome(self) -> None:
+        """Tell the page it draws the window itself (radius in CSS) and whether it is maximized."""
+        self._js(
+            "window.vaultShellChrome && window.vaultShellChrome.apply(%s)"
+            % json.dumps(
+                {
+                    "frameless": self.frameless,
+                    "maximized": self.isMaximized(),
+                    "radius": WINDOW_RADIUS,
+                }
+            )
+        )
+
+    def _window_action(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Move, resize, minimize, maximize or close the window for the page's title strip.
+
+        The page is the only thing that sees the mouse, so dragging is started from the page:
+        ``startSystemMove``/``startSystemResize`` hand the drag to the compositor, which is also
+        the only way a Wayland client may move itself.
+        """
+        action = str(args.get("action") or "")
+        handle = self.windowHandle()
+        if action == "move" and handle is not None:
+            handle.startSystemMove()
+        elif action == "resize" and handle is not None:
+            edges = _edge_flags(str(args.get("edges") or ""))
+            if edges:
+                handle.startSystemResize(edges)
+        elif action == "minimize":
+            self.showMinimized()
+        elif action == "maximize":
+            self.showNormal() if self.isMaximized() else self.showMaximized()
+        elif action == "close":
+            self.close()
+        else:
+            return {"ok": False}
+        return {"ok": True}
+
+    def changeEvent(self, event: Any) -> None:  # noqa: N802 - Qt API
+        """Keep the page's maximize button in step with the window state."""
+        if event.type() == QEvent.Type.WindowStateChange and getattr(self, "page", None) is not None:
+            self._push_chrome()
+        super().changeEvent(event)
 
     # --------------------------------------------------------------------- close
     def hideEvent(self, event: Any) -> None:  # noqa: N802 - Qt API

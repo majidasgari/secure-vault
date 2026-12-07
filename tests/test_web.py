@@ -880,8 +880,8 @@ class PreviewSpaTest(unittest.TestCase):
         self.assertIn("(md|markdown)", name)
 
     def test_recents_and_spotlight(self) -> None:
-        #: A "recently opened" page (also in the header) and Ctrl+K quick search.
-        for marker in ('id="view-recents"', 'id="recents-list"', 'id="btn-recents"',
+        #: A "recently opened" page (a sidebar entry, like every place) and Ctrl+K quick search.
+        for marker in ('id="view-recents"', 'id="recents-list"', 'data-nav="recents"',
                        'id="spotlight"', 'id="spotlight-input"'):
             self.assertIn(marker, self.html)
         self.assertIn("rememberRecent(", self.js)
@@ -891,7 +891,6 @@ class PreviewSpaTest(unittest.TestCase):
         self.assertIn("ctrlKey || ev.metaKey) && ev.key.toLowerCase() === \"k\"", self.js)
         shell = (REPO_ROOT / "src" / "vault" / "shell" / "window.py").read_text(encoding="utf-8")
         self.assertIn('name == "get_recents"', shell)
-
     def test_the_note_view_has_a_contents_tree(self) -> None:
         #: The sidebar lists the document's headings (nested, expanded) instead of repeating it.
         for marker in ('id="toc-pane"', 'id="toc-list"', 'id="side-title"'):
@@ -970,11 +969,13 @@ class PreviewSpaTest(unittest.TestCase):
         for func in ("renderFolderView", "renderRecents"):
             self.assertIn("alignTitle(", _spa_function(self.js, func))
 
-    def test_the_header_has_a_back_button(self) -> None:
-        self.assertIn('id="btn-back"', self.html)
-        self.assertIn('data-i18n-title="web.back"', self.html)
-        self.assertIn("window.history.back()", self.js)
-
+    def test_navigation_is_the_sidebar_and_the_breadcrumbs(self) -> None:
+        #: Back/forward buttons are gone: the sidebar switches place and the crumbs walk a path.
+        self.assertNotIn('id="btn-back"', self.html)
+        for marker in ('id="app-sidebar"', 'data-nav="folders"', 'data-nav="recents"',
+                       'id="folder-crumbs"', 'id="note-crumbs"'):
+            self.assertIn(marker, self.html)
+        self.assertIn("renderBreadcrumbs(", self.js)
     def test_a_learning_card_opens_its_note_in_a_dialog(self) -> None:
         body = _spa_function(self.js, "openLearnReader")
         self.assertIn('call("vault.read_file"', body)
@@ -1164,52 +1165,64 @@ class PreviewSpaTest(unittest.TestCase):
         self.assertIn('"vault.set_folder_note"', save)
         self.assertIn('"vault.set_file_note"', save)
 
-    def test_the_header_has_no_sync_button(self) -> None:
+    def test_the_header_keeps_only_its_own_actions(self) -> None:
         #: Sync lives in the sidebar footer and in the menu, not in the header.
-        head = self.html.split('class="header-actions"')[1].split("</header>")[0]
-        self.assertNotIn('id="btn-sync"', head)
-        self.assertIn('id="btn-sync-side"', self.html)
-
-    def test_the_header_has_one_menu_not_a_menu_bar(self) -> None:
-        #: The native menu bar moved into the page: one button, every action in its dropdown.
-        self.assertIn('id="btn-app-menu"', self.html)
-        self.assertIn('id="app-menu"', self.html)
-        for action in ("new_note", "settings", "verify", "sync", "lock", "quit"):
-            self.assertIn('data-menu-action="%s"' % action, self.html)
+        self.assertNotIn('id="btn-sync"', self.html)
+        self.assertIn('data-nav="sync"', self.html)
+        head = self.html.split('class="app-header"')[1].split("</header>")[0]
+        for own in ('id="btn-theme"', 'id="btn-settings"', 'id="win-controls"'):
+            self.assertIn(own, head)
+        #: Creating belongs to the browsing row (beside «پوشه جدید»), not to the header.
+        self.assertNotIn('id="btn-new"', head)
+    def test_the_sidebar_is_the_menu(self) -> None:
+        #: The native menu bar stays hidden and every action is an entry of the sidebar.
+        self.assertNotIn('id="btn-app-menu"', self.html)
+        for nav in ("folders", "recents", "tags", "search", "learn", "conflicts", "logs",
+                    "reindex", "settings", "lock", "about", "semantic", "sync", "quit"):
+            self.assertIn('data-nav="%s"' % nav, self.html)
         shell = (REPO_ROOT / "src" / "vault" / "shell" / "window.py").read_text(encoding="utf-8")
         self.assertIn("self.menuBar().setVisible(False)", shell)
+    def test_every_named_handler_is_defined(self) -> None:
+        #: A handler passed by name that was never defined costs nothing until the click: the tag
+        #: crumbs called `showTagBrowser`, which does not exist, and every tag click showed the
+        #: generic "unexpected error" toast.
+        names = set(re.findall(r'addEventListener\(\s*"[a-z]+",\s*([A-Za-z_$][\w$]*)\s*\)', self.js))
+        names |= set(re.findall(r'\.onclick\s*=\s*([A-Za-z_$][\w$]*)\s*;', self.js))
+        defined = set(re.findall(r"function ([A-Za-z_$][\w$]*)\(", self.js))
+        defined |= set(re.findall(r"var ([A-Za-z_$][\w$]*) = function", self.js))
+        self.assertEqual(sorted(names - defined), [])
 
-    def test_the_new_menu_opens_above_the_tree(self) -> None:
-        self.assertIn('id="btn-new-menu"', self.html)
+    def test_the_new_menu_sits_beside_the_new_folder_button(self) -> None:
+        #: One button in the folder view's row, three entries: no floating action button any more.
+        self.assertIn('id="btn-new"', self.html)
         self.assertIn('id="new-menu"', self.html)
-        for item in ("btn-new-folder", "btn-new-note-side", "btn-new-credential", "btn-new-card"):
-            self.assertIn('id="%s"' % item, self.html)
-        self.assertIn("bottom: calc(100% + 6px)", self.css)
-
-    def test_search_is_a_sidebar_tab(self) -> None:
-        self.assertIn('id="tab-search"', self.html)
-        self.assertIn('id="pane-search"', self.html)
-        #: The form lives in that pane now, not in the header.
-        head = self.html.split('id="pane-search"')[0]
+        for item in ("new_note", "new_credential", "new_card"):
+            self.assertIn('data-fab="%s"' % item, self.html)
+        self.assertNotIn('id="btn-fab"', self.html)
+        #: Beside «پوشه جدید», not in the header: its row is the folder view's own.
+        head = self.html.split('id="view-folder"')[1].split('id="view-note"')[0]
+        self.assertIn('id="btn-new"', head)
+        self.assertIn('id="btn-folder-new"', head)
+        self.assertIn(".new-menu {\n  position: absolute", self.css)
+    def test_search_is_a_sidebar_page(self) -> None:
+        self.assertIn('data-nav="search"', self.html)
+        self.assertIn('id="view-search"', self.html)
+        #: The form lives in that page now, not in the header.
+        head = self.html.split('id="view-search"')[0]
         self.assertNotIn('id="global-search-form"', head)
-
     def test_the_name_filter_is_gone(self) -> None:
         #: The header search is the one search; the sidebar's name filter was removed.
         self.assertNotIn('id="filter-input"', self.html)
         self.assertNotIn('"#filter-input"', self.js)
 
-    def test_the_sidebar_shows_folders_or_tags(self) -> None:
-        for marker in ('id="tab-folders"', 'id="tab-tags"', 'id="pane-tags"',
-                       'id="tag-list"', 'id="tag-search"'):
+    def test_the_sidebar_carries_every_place(self) -> None:
+        for marker in ('id="app-sidebar"', 'id="btn-nav-collapse"', 'data-nav="folders"',
+                       'data-nav="tags"', 'id="tag-list"', 'id="tag-search"'):
             self.assertIn(marker, self.html)
         self.assertNotIn('id="tag-chips"', self.html)
-        body = _spa_function(self.js, "setSidebarTab")
-        self.assertIn("pane-tags", body)
-        self.assertIn("localStorage", body)
         #: Every tag is a row with its count in its own column (no dialog any more).
         self.assertIn(".tag-row", self.css)
         self.assertIn("grid-template-columns: minmax(0, 1fr) 5ch", self.css)
-
     def test_the_note_pane_sits_under_the_preview(self) -> None:
         for marker in ('id="panel-note"', 'id="note-splitter"', 'id="note-pane-label"',
                        'id="folder-note-input"', 'id="file-note-input"'):
@@ -1305,12 +1318,6 @@ class FolderDeleteSpaTest(unittest.TestCase):
                 if depth == 0:
                     return self.js[start : offset + 1]
         raise AssertionError(f"unbalanced braces in {name}")
-
-    def test_folder_tree_rows_have_the_row_actions(self) -> None:
-        """A tree row — the only listing of a folder under ``/`` — carries rename + delete."""
-        body = self._function("buildTreeRow")
-        self.assertIn("rowActions(node)", body)
-        self.assertIn("bindRowMenu(li, node)", body)
 
     def test_notebook_rows_have_the_row_actions(self) -> None:
         """The centre folder list keeps its own actions plus the row menu."""
@@ -1416,7 +1423,7 @@ class RowActionsSpaTest(unittest.TestCase):
 
     def test_every_listing_renders_the_action_cell(self) -> None:
         """Folder tree, notebook list, note list, tag listing and search hits alike."""
-        for builder in ("buildTreeRow", "renderFolderView", "renderSearchResults", "loadTag"):
+        for builder in ("renderFolderView", "renderSearchResults", "loadTag"):
             body = _spa_function(self.js, builder)
             self.assertIn("rowActions(", body, f"{builder} has no row actions")
 

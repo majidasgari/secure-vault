@@ -1416,38 +1416,56 @@ class VaultApplication(QObject):
         self.hub.notify()
         self.window.open_file(path)
 
-    def new_credential(self) -> None:
-        """Create a standard credential entry under ``/رمزها`` and open it for filling in."""
-        from .credential_dialog import prompt_credential
+    def new_credential(self, values: dict[str, str] | None = None) -> str | None:
+        """Create a standard credential entry under ``/رمزها`` and return its path.
 
-        values = prompt_credential(self.window)
+        ``values`` come from the page's own form; without them the desktop dialog asks (``--classic``
+        and the tray). The body is always built here, so one rule decides what an entry looks like.
+        """
         if values is None:
-            return
+            from .credential_dialog import prompt_credential
+
+            values = prompt_credential(self.window)
+            if values is None:
+                return None
         from ..core.credentials import build_body, credential_path
 
-        folder, name = credential_path(values["site"], values["category"]).rsplit("/", 1)
+        fields = {
+            key: str(values.get(key) or "")
+            for key in ("site", "category", "username", "password", "url", "otp", "notes")
+        }
+        folder, name = credential_path(fields["site"], fields["category"]).rsplit("/", 1)
         path = self._unique_path(folder, name)
         try:
             self.dispatch_ui(
                 "vault.write_file",
-                {"path": path, "content": build_body(**values), "sensitivity": "secretfile"},
+                {"path": path, "content": build_body(**fields), "sensitivity": "secretfile"},
             )
         except VaultError as exc:
             QMessageBox.warning(self.window, i18n.tr("app.title"), error_message(exc))
-            return
+            return None
         self.hub.notify()
         self.window.open_file(path)
+        return path
 
-    def new_card(self) -> None:
-        """Create a Shetab card entry under ``/رمزها/بانک و پرداخت`` and open it."""
-        from .card_dialog import prompt_card
+    def new_card(self, values: dict[str, str] | None = None) -> str | None:
+        """Create a Shetab card entry in the current folder and return its path.
 
-        values = prompt_card(self.window)
+        ``values`` come from the page's own form; without them the desktop dialog asks.
+        """
         if values is None:
-            return
+            from .card_dialog import prompt_card
+
+            values = prompt_card(self.window)
+            if values is None:
+                return None
         from ..core.credentials import build_card_body, parse_body, safe_name
 
-        body = build_card_body(**values)
+        fields = {
+            key: str(values.get(key) or "")
+            for key in ("bank", "number", "expiry", "cvv2", "pin2", "account", "sheba", "holder", "notes")
+        }
+        body = build_card_body(**fields)
         # The body's own heading is the entry's name (``<بانک> — کارت <۴ رقم آخر>``): deriving it
         # from the body keeps the file name and the title the viewer shows one single rule.
         title = str(parse_body(body)["title"]) or i18n.tr("card.new_title")
@@ -1463,9 +1481,10 @@ class VaultApplication(QObject):
             )
         except VaultError as exc:
             QMessageBox.warning(self.window, i18n.tr("app.title"), error_message(exc))
-            return
+            return None
         self.hub.notify()
         self.window.open_file(path)
+        return path
 
     def _unique_path(self, folder: str, name: str) -> str:
         """Return ``folder/name``, numbered ``(2)``, ``(3)``… while that path already exists."""
@@ -1870,6 +1889,14 @@ class VaultApplication(QObject):
             pass
         if key == "start_minimized":
             self.start_minimized = bool(value)
+        elif key == "icon_set":
+            setter = getattr(self.window, "set_icon_set", None)
+            if callable(setter):
+                setter(str(value))
+        elif key == "frameless":
+            apply_chrome = getattr(self.window, "apply_chrome", None)
+            if callable(apply_chrome):
+                apply_chrome()
 
     def verify_integrity(self) -> None:
         """Verify every blob off the GUI thread: decrypting the whole vault takes minutes.
@@ -2576,10 +2603,14 @@ class VaultApplication(QObject):
         return True
 
     def open_settings(self) -> None:
-        """Open the settings page (the shell) or dialog (``--classic``)."""
+        """Open the settings (a view of the page in shell mode, the dialog with ``--classic``)."""
         if self.window is None:
             return
         if self.ui_mode == "shell":
+            opener = getattr(self.window, "show_settings", None)
+            if callable(opener):
+                opener()
+                return
             from ..shell.settingswindow import SettingsWindow
 
             if self.shell_settings is None:
