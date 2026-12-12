@@ -113,7 +113,8 @@ All tools accept a JSON object and return an object. Paths use the vault-absolut
 | `show_learning_card` | — | opens the learning-card window on the desktop and returns `{"displayed","due","cards":[{path,stage,total,overdue_days}],"pid"}` (plus `already_open` / `display_error`) |
 | `semantic_status` | — | `{"semantic":{enabled,available,reason,model,chunking,chunks,indexed_files,db_path}}` |
 | `semantic_reindex` | `path` (optional subtree), `force` (default true) | `{"indexed","skipped","chunks"}` — re-embed all or just one subtree |
-| `request_open_secret` | `path` (req) | `{"request_id","status":"pending","note":"…"}` — `secretfile` only; content is never returned |
+| `request_open_secret` | `path` (req), `for_agent` (optional, default false) | `{"request_id","status":"pending","note":"…"}` — `secretfile` only; content is never returned. With `for_agent=true` an approval instead writes one short-lived temp copy (see below) |
+| `secret_request_status` | `request_id` (req) | `{"request_id","status":"pending"\|"shown"\|"denied"\|"expired"\|"unknown","path","temp_path","temp_expires_at"}` — quiet poll (no access-log row); `temp_path` is the approved-for-agent copy, `null` otherwise |
 | `get_access_log` | `limit` (default 100), `offset`, `source` (`ui`/`mcp`/`socket`), `outcome` (`allow`/`deny`/`error`) | `{"count","entries":[{ts,iso,source,role,tool,target_path,outcome,code,details,session}]}` |
 | `sync_journal` | `max_ops` (optional slice size) | `{"pushed","push_failed","applied","duplicates","gaps","conflicts","pending","more"}` — the multi-device (operation log) sync: publishes this device's pending changes and applies every peer's; call it after writing so the other devices see the change. Journal-mode vaults only (`SYNC_MODE_LEGACY` otherwise); `more: true` means call again |
 
@@ -124,7 +125,18 @@ Agent-facing rules:
 * `write_file`/`write_lines` may create only `normal` files; raising an existing file's
   level is allowed (after which the agent can no longer read it).
 * `request_open_secret` works only for `secretfile`; the user sees a desktop dialog and
-  the native viewer, and the agent gets `{"status":"pending"}` with no content.
+  the native viewer, and the agent gets `{"status":"pending"}` with no content. With
+  `for_agent=true` the approval instead writes the decrypted text to one short-lived temp
+  file under the daemon's runtime directory (`agent-temp/<request_id>.tmp`, mode `0600`,
+  directory `0700`, deleted after 5 minutes, on lock, or when a newer approval replaces
+  it); the agent polls `secret_request_status` for `temp_path` and reads that path with
+  its own file tools — the text itself never travels through this API.
+* Credential (secretfile) body structure the agent can rely on: line 1 `# <title>`; line 2
+  `سایت: <site> | دسته: <category>`; then one `label: value` line per field, in this order
+  when present: نام کاربری, گذرواژه, آدرس, کد یکبارمصرف. Bank-card entries instead carry
+  بانک, شماره کارت, تاریخ انقضا, CVV2, رمز دوم, شماره حساب, شبا, صاحب حساب. English
+  labels mean the same; a `##` line starts the free-form notes section; empty fields are
+  omitted, never blank.
 * `search_filenames` sees names of **all** levels (names are metadata).
 * The learning schedule (`learning_*`) is plaintext metadata on a path: reading the queue works
   while locked, but starting a card, recording a review or stopping one is a write and needs an

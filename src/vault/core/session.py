@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import difflib
 import logging
+import os
 import re
 import secrets
 import threading
@@ -108,6 +109,10 @@ class VaultSession:
         self._resolved: dict[str, dict[str, Any]] = {}
         #: Paths an explicit approval released for display, with their expiry (ms). Cleared on lock.
         self._grants: dict[str, int] = {}
+        #: Approved agent-readable temp files: request id -> (path, timer).
+        #: The decrypted copy lives under the runtime dir with mode 0600 and is deleted
+        #: (shredded) after AGENT_TEMP_TTL_MS, on lock, or when superseded.
+        self._agent_temps: dict[str, tuple[Path, threading.Timer]] = {}
         #: S3 sync manager (lock + mirror); created on unlock and when S3 is configured.
         self._sync_manager: Any | None = None
         #: Optional injected S3 client (tests/self-test); wins over boto3.
@@ -437,6 +442,7 @@ class VaultSession:
         self._pending.clear()
         self._resolved.clear()
         self._grants.clear()
+        self._discard_agent_temps()
         if self._fs is not None:
             self._fs.master_key = None
             self._fs = None
@@ -2918,6 +2924,8 @@ class VaultSession:
     #: How long an approved display stays readable (ms). The web UI reads the text right after
     #: the user approves, and a reload or a second look must not ask again.
     SECRET_GRANT_TTL_MS: int = 120_000
+    #: How long an approved agent temp copy stays on disk (ms): five minutes.
+    AGENT_TEMP_TTL_MS: int = 300_000
     #: How many answered requests stay queryable (the web UI polls the one it is waiting on).
     SECRET_HISTORY: int = 32
 
@@ -2928,6 +2936,7 @@ class VaultSession:
         source: str = SOURCE_MCP,
         session: str | None = None,
         origin: str = "",
+        for_agent: bool = False,
     ) -> dict[str, Any]:
         """Ask the UI to display a ``secret``/``secretfile``; the caller never gets content.
 
@@ -2935,6 +2944,12 @@ class VaultSession:
         shows its permission dialog either way; what differs is what an approval does — the
         browser reads the text back into the web UI, while an agent's approval opens the native
         viewer (`VaultApplication._resolve_request`).
+
+        ``for_agent`` (MCP only) changes what an approval does: instead of opening the native
+        viewer, the decrypted text is written to one short-lived ``0600`` file under the runtime
+        directory and its path is published for the agent to read as a plain file; the copy is
+        shredded after :data:`AGENT_TEMP_TTL_MS`, on lock, or when superseded. The content never
+        travels through the API — the agent opens the temp path with its own file tools.
 
         Raises:
             PermissionDenied: for any level other than a secret one, or for a source that may
@@ -2962,6 +2977,7 @@ class VaultSession:
             "source": source,
             "session": session,
             "origin": origin,
+            "for_agent": bool(for_agent) and source == SOURCE_MCP,
         }
         self._pending[request_id] = request
         if self.on_secret_request is not None:
@@ -2993,6 +3009,12 @@ class VaultSession:
         request["resolved_at"] = now_ms()
         if approved:
             self._grant_secret_display(str(request.get("path") or ""))
+            if request.get("for_agent"):
+                try:
+                    self._publish_agent_temp(request)
+                except Exception:  # noqa: BLE001 - an agent temp must never eat the approval
+                    LOG.warning("agent temp publish failed", exc_info=True)
+                    request["temp_path"] = None
         self._remember_request(request)
         return request
 
@@ -3006,6 +3028,10 @@ class VaultSession:
         The web UI polls this while it waits for the desktop app's answer. Content never passes
         through it, and it is a quiet call (no access-log row) — a poll every second would
         otherwise bury the log.
+
+        An approved ``for_agent`` request also carries ``temp_path``: the short-lived decrypted
+        copy the agent may open as a plain file (``None`` once it expired or was discarded).
+        A denied or expired request (`status` ``expired``) carries no path.
         """
         pending = self._pending.get(request_id)
         if pending is not None:
@@ -3016,12 +3042,90 @@ class VaultSession:
             }
         resolved = self._resolved.get(request_id)
         if resolved is not None:
+            status = str(resolved.get("status") or "unknown")
+            temp_path = str(resolved.get("temp_path") or "") or None
+            if status == "shown" and temp_path and not Path(temp_path).exists():
+                status = "expired"
+                temp_path = None
             return {
                 "request_id": request_id,
-                "status": resolved.get("status"),
+                "status": status,
                 "path": resolved.get("path"),
+                "temp_path": temp_path,
+                "temp_expires_at": resolved.get("temp_expires_at")
+                if status == "shown" and temp_path
+                else None,
             }
         return {"request_id": request_id, "status": "unknown", "path": None}
+
+    def _publish_agent_temp(self, request: dict[str, Any]) -> None:
+        """Write an approved secretfile to its short-lived agent-readable temp copy.
+
+        The decrypted bytes go to ``<runtime>/agent-temp/<request_id>.tmp`` (mode ``0600``,
+        directory ``0700``); one path at a time — a new approval shreds the previous copy.
+        A daemon ``threading.Timer`` deletes it after :data:`AGENT_TEMP_TTL_MS`; lock also
+        discards every live copy (see :meth:`_discard_agent_temps`).
+        """
+        logical = str(request.get("path") or "")
+        if not logical or self.is_locked:
+            return
+        data = self._read_raw(self._require_index().require_file(logical))
+        self._discard_agent_temps()
+        directory = self._runtime / "agent-temp"
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(directory, 0o700)
+        except OSError:
+            pass
+        target = directory / f"{request['request_id']}.tmp"
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+        request["temp_path"] = str(target)
+        request["temp_expires_at"] = now_ms() + self.AGENT_TEMP_TTL_MS
+        timer = threading.Timer(
+            self.AGENT_TEMP_TTL_MS / 1000.0, self._expire_agent_temp, args=(request["request_id"],)
+        )
+        timer.daemon = True
+        self._agent_temps[request["request_id"]] = (target, timer)
+        timer.start()
+
+    def _expire_agent_temp(self, request_id: str) -> None:
+        """Shred one agent temp when its window ends (timer callback)."""
+        entry = self._agent_temps.pop(request_id, None)
+        if entry is not None:
+            self._shred(entry[0])
+
+    def _discard_agent_temps(self) -> None:
+        """Cancel every live agent temp timer and shred its file (lock / supersede)."""
+        temps = list(self._agent_temps.values())
+        self._agent_temps.clear()
+        for path, timer in temps:
+            timer.cancel()
+            self._shred(path)
+
+    @staticmethod
+    def _shred(path: Path) -> None:
+        """Overwrite a temp file with zeros, then unlink it (best effort)."""
+        try:
+            size = path.stat().st_size
+            if size:
+                with open(path, "r+b") as handle:
+                    handle.write(b"\x00" * size)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+        except OSError:
+            pass
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     # ------------------------------------------------- secret display approvals
     def _grant_secret_display(self, path: str) -> None:

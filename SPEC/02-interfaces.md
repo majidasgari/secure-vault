@@ -51,8 +51,9 @@ Method list (all take a dict, all return a dict; errors raise `VaultError`):
 | `vault.search_filenames` | ui, mcp | `{"query","limit"?}` |
 | `vault.search_text` | ui, mcp | `{"query","limit"?}` |
 | `vault.search_semantic` | ui, mcp | `{"query","limit"?}` |
-| `vault.request_open_secret` | mcp only | `{"path"}` → `{"request_id","status"}` |
+| `vault.request_open_secret` | mcp, ui | `{"path","for_agent"?}` → `{"request_id","status"}` |
 | `vault.resolve_open_secret` | ui only | `{"request_id","approved"}` |
+| `vault.secret_status` | ui, mcp | `{"request_id"}` → `{"request_id","status","path","temp_path","temp_expires_at"}` (quiet; `temp_path` carries the approved-for-agent copy) |
 | `vault.pending_requests` | ui only | `{}` |
 | `vault.access_log` | ui, mcp | `{"limit","offset","source"?,"outcome"?}` → read-only view of the log |
 | `vault.read_secret` | **ui only** | `{"path"}` → content; used by the UI after confirmation / by the native viewer. Never reachable with an `mcp` token. |
@@ -151,7 +152,8 @@ Descriptions must mention the sensitivity rules where relevant.
 | `search_text` | `query` (req), `limit` (int, default 50) | `{"query","count","results":[{logical_path,sensitivity,snippet,score}]}` |
 | `search_semantic` | `query` (req), `limit` (int, default 50) | same shape as `search_text` |
 | `read_folder_note` / `write_folder_note` | `path` (req) / `path` (req), `text` (req) | `{"path","note"}` / `{"path","updated": true}` |
-| `request_open_secret` | `path` (req) | `{"request_id","status":"pending"\|"shown"\|"denied","note":"The user is asked to display it on their desktop; the content is never returned to the agent."}` |
+| `request_open_secret` | `path` (req), `for_agent` (bool, default false) | `{"request_id","status":"pending"|"shown"|"denied","note":"The user is asked to display it on their desktop; the content is never returned to the agent."}`; with `for_agent=true` an approval writes one short-lived (5 min) `0600` temp copy under the runtime dir instead of opening the viewer — the agent learns its path via `secret_request_status` |
+| `secret_request_status` | `request_id` (req) | `{"request_id","status":"pending"|"shown"|"denied"|"expired"|"unknown","path","temp_path","temp_expires_at"}` (quiet poll; `temp_path` only for an approved `for_agent` request) |
 | `get_access_log` | `limit` (int, default 100), `offset` (int, default 0), `source?` (enum ui/mcp/socket), `outcome?` (enum allow/deny/error) | `{"count","entries":[{ts,iso,source,role,tool,target_path,outcome,code,details}]}` |
 
 Every successful `tools/call` result:

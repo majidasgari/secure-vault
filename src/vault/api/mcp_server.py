@@ -20,8 +20,21 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 
 INSTRUCTIONS = (
-    "Personal encrypted vault. Content of secret/secretfile files is never returned to "
-    "agents; use request_open_secret for secretfile."
+    "Personal encrypted vault. The content of secret/secretfile files is never returned "
+    "to agents by read_file/read_lines/search. To read a secretfile, call "
+    "request_open_secret with for_agent=true; the user approves on their desktop and the "
+    "decrypted text is then written to one short-lived temp file (mode 0600, deleted after "
+    "five minutes, on lock, or when a newer approval replaces it) — poll "
+    "secret_request_status for its temp_path and read that path with your own file tools; "
+    "never expect the text through this API. Without for_agent the approval only opens "
+    "the file on the user's desktop and nothing is delivered to you. "
+    "Credential (secretfile) structure: line 1 is '# <title>'; line 2 is "
+    "'سایت: <site> | دسته: <category>'; then one 'label: value' line per field in this "
+    "order when present: نام کاربری (username), گذرواژه (password), آدرس (url), "
+    "کد یکبارمصرف (otp). Bank-card entries instead carry: بانک, شماره کارت, تاریخ انقضا, "
+    "CVV2, رمز دوم, شماره حساب, شبا, صاحب حساب. English labels (username/password/url/otp, "
+    "site/category, bank/card number/expiry/cvv2/pin2/account/sheba/holder) mean the same. "
+    "A '##' line starts the free-form notes section. Empty fields are omitted, never blank."
 )
 
 # JSON-RPC error codes.
@@ -367,11 +380,29 @@ _TOOL_SPECS: list[dict[str, Any]] = [
     ),
     _tool(
         "request_open_secret",
-        "Ask the user to display a secretfile on their desktop. The content is never "
-        "returned to the agent.",
-        {"path": {"type": "string"}},
+        "Ask the user on their desktop about a secretfile (secretfile only; secret and "
+        "normal are refused). Default: the approval only displays the file on the user's "
+        "desktop and the content is never returned to the agent. Set for_agent=true to ask "
+        "for the text itself: after the user approves, the decrypted text is written to one "
+        "short-lived temp file (mode 0600, deleted after five minutes or when a newer "
+        "approval replaces it) — poll secret_request_status for its temp_path and read that "
+        "path with your own file tools. Returns {request_id, status: pending}.",
+        {
+            "path": {"type": "string"},
+            "for_agent": {"type": "boolean", "default": False},
+        },
         ["path"],
         _forward("vault.request_open_secret"),
+    ),
+    _tool(
+        "secret_request_status",
+        "Poll a request_open_secret request: pending / shown / denied / expired / unknown. "
+        "Quiet (no access-log row) — safe to poll. For an approved for_agent request it also "
+        "returns temp_path (the short-lived decrypted copy to read with your own file tools; "
+        "null once expired or denied) and temp_expires_at (epoch ms).",
+        {"request_id": {"type": "string"}},
+        ["request_id"],
+        _forward("vault.secret_status"),
     ),
     _tool(
         "sync_journal",

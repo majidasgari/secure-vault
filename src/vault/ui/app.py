@@ -200,13 +200,26 @@ class SecretRequestDialog(QDialog):
         #: shows the text); an agent's request opens the native viewer here. Only the wording
         #: differs — the gate is the same dialog.
         self.from_web = str(request.get("origin") or "") == "web"
+        #: An agent may ask for the text itself (``for_agent``): approving writes one short-
+        #: lived temp copy it can read as a plain file, and the native viewer stays shut.
+        self.for_agent = bool(request.get("for_agent"))
 
         layout = QVBoxLayout(self)
-        message_key = "request.message_web" if self.from_web else "request.message"
+        if self.for_agent:
+            message_key = "request.message_agent"
+        elif self.from_web:
+            message_key = "request.message_web"
+        else:
+            message_key = "request.message"
         self.message = QLabel(i18n.tr(message_key, path=path), self)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
-        button_key = "request.show_web" if self.from_web else "request.show_copy"
+        if self.for_agent:
+            button_key = "request.show_agent"
+        elif self.from_web:
+            button_key = "request.show_web"
+        else:
+            button_key = "request.show_copy"
         self.show_button = QPushButton(i18n.tr(button_key), self)
         self.show_button.clicked.connect(lambda: self._decide(True))
         self.deny_button = QPushButton(i18n.tr("request.deny"), self)
@@ -538,19 +551,6 @@ class VaultApplication(QObject):
         self.tray = TrayIcon(
             icon_path=app_paths().assets_dir / "icon.svg",
             on_show=self._show_window,
-            # The embedded page needs no link and no browser: the tray only offers those in the
-            # classic window, where a separate tab can still exist.
-            on_open_web=self.open_web if self.ui_mode == "classic" else None,
-            on_copy_link=self.copy_web_link if self.ui_mode == "classic" else None,
-            on_lock=self.lock,
-            on_search=self._show_search,
-            on_settings=self.open_settings,
-            on_recent=self.open_in_browser if self.ui_mode == "classic" else self.open_path,
-            on_sync=self.sync_now,
-            on_take_control=self.take_write_access,
-            on_new_note=self.new_note,
-            on_new_credential=self.new_credential,
-            on_new_card=self.new_card,
             on_quit=self.quit,
         )
         self.tray.set_locked(not (self.session is None or self.session.is_locked))
@@ -2668,7 +2668,9 @@ class VaultApplication(QObject):
         from_web = str(request.get("origin") or "") == "web"
         notifications.notify(
             i18n.tr(
-                "notification.secret_request_web"
+                "notification.secret_request_agent"
+                if request.get("for_agent")
+                else "notification.secret_request_web"
                 if from_web
                 else "notification.secret_request"
             ),
@@ -2687,7 +2689,10 @@ class VaultApplication(QObject):
         """
         path = "/" + str(request.get("path", "")).lstrip("/")
         from_web = str(request.get("origin") or "") == "web"
-        if approved and not from_web:
+        for_agent = bool(request.get("for_agent"))
+        # An agent that asked to read the file itself gets one short-lived temp copy
+        # (written by the session on resolve); the native viewer stays shut for it.
+        if approved and not from_web and not for_agent:
             try:
                 content = self.read(path)
                 shown = True

@@ -58,7 +58,7 @@ vault home for known plaintext markers after writes.
 |---|---|---|---|---|---|---|
 | `normal` | yes | **yes** | yes (no confirmation) | yes | yes | the app's page (rendered + editor) |
 | `secret` | yes (+ label) | **no** | **only after an explicit approval** | no | **no** | secret viewer page (desktop shell) / plain-text modal (standalone web) |
-| `secretfile` | yes (+ label) | **no** | **only after an explicit approval** | no | **yes** (`request_open_secret`; the user sees it, the agent never does) | secret viewer page (desktop shell) / plain-text modal (standalone web) |
+| `secretfile` | yes (+ label) | **no** | **only after an explicit approval** | no | **yes** (`request_open_secret`; the user sees it. With `for_agent=true` the approved text is written to one short-lived `0600` temp copy the agent reads as a plain file — content never travels through the API) | secret viewer page (desktop shell) / plain-text modal (standalone web) |
 
 The desktop shell hosts the web page in-process, so its own rule is stricter than the table's
 minimum: `vault.read_file`/`vault.read_secret` answer `native_only` for **both** secret levels

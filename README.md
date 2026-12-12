@@ -166,7 +166,9 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=src ./.venv/bin/python -m vault --self-test
   the tool and the query, truncated to 160 characters), the tray's activity feed keeps the
   newest 200 of them and the tooltip names the file being read right now. A `secret` read
   gets its own notification naming the file and who asked for it, an agent
-  `request_open_secret` pops a **Show & copy** dialog on your desktop, and identical events
+  `request_open_secret` pops a **Show & copy** dialog on your desktop (an agent asking to
+  read the file itself gets the **Allow the agent to read** wording instead), and identical
+  events
   are collapsed within 1.5 s so a burst never becomes a wall of popups.
 
 ## Credentials and one-time codes
@@ -380,7 +382,7 @@ in-process with AWS SigV4, and `requirements-s3.txt` offers boto3 as an optional
 alternative backend). A lock object in the bucket makes the design single-writer:
 if another device holds the lock, this session opens **read-only** and every write is
 refused until you press **Take write access**; the lock is released on lock/quit.
-**Sync now** lives on the app Tools menu, the tray and the web header; it runs in a
+**Sync now** lives on the app Tools menu and in the web header; it runs in a
 background thread and both UIs show live progress (uploaded/downloaded counts), so the
 app never freezes. **Settings → S3 sync → Test connection** verifies the endpoint,
 bucket and credentials without transferring anything. The web UI shows a read-only

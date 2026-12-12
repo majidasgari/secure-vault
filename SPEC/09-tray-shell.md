@@ -72,9 +72,8 @@ a Copy button), and (3) always shows which file is being read right now.
    feed also carries but marks as `kind: "list"|"search"|"read"`), and for every deny.
    The Qt thread marshals it with the existing `Signal` pattern.
 8. **Tray / desktop app**:
-   * tray tooltip = the last `read` event (path + age, refreshed every second while recent);
-   * the tray menu's **آخرین خواندهها** submenu lists the last 10 events
-     (`زمان — منبع — مسیر — سطح`), clicking an entry opens that file in the web UI;
+   * the tray tooltip = the last `read` event (path + age, refreshed every second while recent);
+   * the tray right-click menu has only **Show** and **Quit**;
    * the main window's status bar shows the same last-read line (replacing the vague
      "MCP: n connected" text — keep the count but add the file);
    * if a `secret`/`secretfile` was read in the last 60 s, the tray icon gets an overlay/badge
@@ -91,8 +90,8 @@ a Copy button), and (3) always shows which file is being read right now.
 * `tests/test_activity.py`: reads from `mcp`/`web`/`gui` emit `read` events with path+level+source;
   a denied read emits `deny`; no event carries content; the feed keeps ≤ 200 entries;
   `search`/`list` events are `kind="search"`/`"list"`.
-* tray: tooltip contains the last read path and `قفل`/`باز`; the menu builds 10 entries from the
-  feed; a `secret` read within 60 s sets the badge flag (`tray.secret_recent`).
+* tray: tooltip contains the last read path and `قفل`/`باز`; the right-click menu contains
+  only Show and Quit; a `secret` read within 60 s sets the badge flag (`tray.secret_recent`).
 * app: `VaultApplication.web` is not None after unlock when `web.enabled` is true; the effective
   port is exposed; `web.open_url()` returns the token URL; `web.copy_link()` puts it on the
   clipboard (clipboard assertion via `QGuiApplication.clipboard()`);

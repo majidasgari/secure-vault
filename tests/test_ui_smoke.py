@@ -235,6 +235,32 @@ class UiSmokeTest(unittest.TestCase):
         self.assertTrue(notifications.recent())
         tray.hide()
 
+    def test_tray_context_menu_has_only_show_and_quit(self) -> None:
+        """The right-click menu is exactly Show + Quit, wired to their callbacks."""
+        from unittest import mock
+
+        from vault.ui.tray import TrayIcon
+
+        shown = mock.Mock()
+        quit_ = mock.Mock()
+        tray = TrayIcon(on_show=shown, on_quit=quit_)
+        if tray.available and tray.tray is not None:
+            # Offscreen here has no system tray, so the live menu cannot be built; on a real
+            # desktop the context menu must contain exactly the two actions.
+            self.assertEqual(set(tray.actions), {"show", "quit"})
+            menu = tray.tray.contextMenu()
+            texts = [action.text() for action in menu.actions() if not action.isSeparator()]
+            self.assertEqual(len(texts), 2, texts)
+            tray.actions["show"].trigger()
+            tray.actions["quit"].trigger()
+            self.assertEqual(shown.call_count, 1)
+            self.assertEqual(quit_.call_count, 1)
+        else:
+            # Degraded mode is still honest: no tray, no actions, nothing to trigger.
+            self.assertEqual(tray.actions, {})
+        self.assertFalse(hasattr(tray, "recent_menu"))
+        tray.hide()
+
     def test_lock_returns_to_unlock(self) -> None:
         """Locking returns the app to the unlock screen."""
         self.assertTrue(self.checks["locked_screen"])
@@ -786,6 +812,45 @@ class SecretRequestRoutingTest(unittest.TestCase):
         self.assertTrue(opener.called)
         self.assertIn(("read", "/x.md"), controller.calls)
         self.assertIn(("ui.read_secretfile", "/x.md"), controller.calls)
+
+    def test_an_agent_read_request_never_opens_the_viewer(self) -> None:
+        """for_agent: the session writes the temp copy; the viewer must stay shut."""
+        from vault.ui import app as ui_app
+
+        controller = self._controller()
+        with mock.patch.object(ui_app.viewer, "open_viewer") as opener:
+            ui_app.VaultApplication._resolve_request(
+                controller,
+                {"request_id": "r4", "path": "/x.md", "origin": "native", "for_agent": True},
+                True,
+            )
+        self.assertFalse(opener.called, "the native viewer must not open for for_agent")
+        self.assertEqual(
+            controller.calls,
+            [("vault.resolve_open_secret", {"request_id": "r4", "approved": True})],
+        )
+
+    def test_an_agent_read_dialog_names_the_agent(self) -> None:
+        """The for_agent dialog says the agent will read a five-minute temp copy."""
+        from vault.ui.app import SecretRequestDialog
+
+        agent = SecretRequestDialog(
+            None, {"path": "/x.md", "origin": "native", "for_agent": True}, lambda *a: None
+        )
+        try:
+            self.assertTrue(agent.for_agent)
+            self.assertFalse(agent.from_web)
+            self.assertIn("/x.md", agent.message.text())
+            self.assertNotIn("⟦", agent.message.text() + agent.show_button.text())
+            # Distinct from the plain display wording for both transports.
+            plain = SecretRequestDialog(None, {"path": "/x.md"}, lambda *a: None)
+            try:
+                self.assertNotEqual(agent.message.text(), plain.message.text())
+                self.assertNotEqual(agent.show_button.text(), plain.show_button.text())
+            finally:
+                plain.deleteLater()
+        finally:
+            agent.deleteLater()
 
     def test_the_dialog_wording_follows_the_transport(self) -> None:
         """The web dialog offers «نمایش در رابط وب»; the agent one keeps the native wording."""

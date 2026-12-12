@@ -874,14 +874,21 @@ class Service:
         source = ROLE_MCP if role == ROLE_MCP else ROLE_UI
         # The transport that asked decides what an approval does: a browser reads the text back
         # into the web UI, an agent's approval opens the native viewer on the user's desktop.
+        # ``for_agent`` (MCP only) asks instead for a short-lived temp copy the agent may read
+        # as a plain file; the session still refuses it for any other source.
         origin = "web" if str(session_id or "").startswith("web-") else "native"
         result = self.session.request_open_secret(
-            logical, source=source, session=session_id, origin=origin
+            logical,
+            source=source,
+            session=session_id,
+            origin=origin,
+            for_agent=bool(params.get("for_agent", False)) and role == ROLE_MCP,
         )
         # ``handler`` is False when no desktop app is attached (headless web/daemon), so the
         # browser can say "open the app" instead of silently doing nothing.
         result["handler"] = self.session.on_secret_request is not None
         result["origin"] = origin
+        result["for_agent"] = bool(params.get("for_agent", False)) and role == ROLE_MCP
         result["note"] = (
             "The user is asked to display it on their desktop; the content is never "
             "returned to the agent."
@@ -1310,7 +1317,7 @@ class Service:
         "vault.search_semantic": (_h_search_semantic, _BOTH),
         "vault.request_open_secret": (_h_request_open_secret, _BOTH),
         "vault.resolve_open_secret": (_h_resolve_open_secret, _UI_ONLY),
-        "vault.secret_status": (_h_secret_status, _UI_ONLY),
+        "vault.secret_status": (_h_secret_status, _UI_MCP),
         "vault.pending_requests": (_h_pending_requests, _UI_ONLY),
         "vault.read_secret": (_h_read_secret, _UI_ONLY),
         "vault.access_log": (_h_access_log, _BOTH),

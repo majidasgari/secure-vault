@@ -226,6 +226,41 @@ class InvariantsTest(unittest.TestCase):
         else:
             raise AssertionError("request_open_secret accepted a non-secretfile level")
 
+    def test_08b_agent_temp_flow(self) -> None:
+        """for_agent approval: one short-lived temp copy, publish, expire, deny."""
+        from pathlib import Path as _Path
+
+        s = self.state["s"]
+        res = s.request_open_secret(
+            "secrets/api-keys.md", source="mcp", for_agent=True
+        )
+        assert res["status"] == "pending" and "token=abc" not in str(res)
+        try:
+            s.read_text("secrets/api-keys.md", source="mcp")
+        except errors.PermissionDenied:
+            pass
+        else:
+            raise AssertionError("mcp read a secretfile before approval")
+        out = s.resolve_open_secret(res["request_id"], approved=True)
+        temp = _Path(str(out.get("temp_path") or ""))
+        assert temp.is_file(), out
+        assert temp.read_text(encoding="utf-8") == "token=abc"
+        assert oct(temp.stat().st_mode)[-3:] == "600", oct(temp.stat().st_mode)
+        status = s.secret_request_status(res["request_id"])
+        assert status["status"] == "shown", status
+        assert status["temp_path"] == str(temp), status
+        assert status["temp_expires_at"] and "token=abc" not in str(status)
+        s._expire_agent_temp(res["request_id"])
+        assert not temp.exists(), "agent temp not shredded on expiry"
+        status = s.secret_request_status(res["request_id"])
+        assert status["status"] == "expired" and status["temp_path"] is None, status
+        denied = s.request_open_secret(
+            "secrets/api-keys.md", source="mcp", for_agent=True
+        )
+        out = s.resolve_open_secret(denied["request_id"], approved=False)
+        assert out["status"] == "denied" and not out.get("temp_path"), out
+        assert s.secret_request_status(denied["request_id"])["temp_path"] is None
+
     # ---------------------------------------------------------------- 09
     def test_09_search_kinds(self) -> None:
         """Three search kinds, Persian normalisation, secret exclusion."""

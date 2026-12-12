@@ -37,6 +37,7 @@ EXPECTED_TOOLS = {
     "semantic_status",
     "semantic_reindex",
     "request_open_secret",
+    "secret_request_status",
     "get_access_log",
     "sync_journal",
 }
@@ -239,6 +240,67 @@ class MCPProtocolTest(unittest.TestCase):
         self.assertEqual(payload["status"], "pending")
         self.assertNotIn(SECRETFILE_MARKER, json.dumps(result))
         self.assertNotIn(SECRETFILE_MARKER, json.dumps(self._structured("get_access_log")))
+
+    def test_agent_temp_flow_over_mcp(self) -> None:
+        """for_agent approval publishes one temp copy via secret_request_status only."""
+        from pathlib import Path
+
+        started = self._structured(
+            "request_open_secret", {"path": "/notes/vault.md", "for_agent": True}
+        )
+        self.assertEqual(started["status"], "pending")
+        self.assertTrue(started["for_agent"])
+        self.assertNotIn(SECRETFILE_MARKER, json.dumps(started))
+        request_id = started["request_id"]
+
+        pending = self._structured("secret_request_status", {"request_id": request_id})
+        self.assertEqual(pending["status"], "pending")
+
+        # The user approves on the desktop (the UI-only resolve, over the socket).
+        resolved = self.session.resolve_open_secret(request_id, approved=True)
+        temp_path = resolved.get("temp_path")
+        self.assertTrue(temp_path, resolved)
+        self.assertNotIn(SECRETFILE_MARKER, json.dumps(resolved))
+
+        shown = self._structured("secret_request_status", {"request_id": request_id})
+        self.assertEqual(shown["status"], "shown")
+        self.assertEqual(shown["temp_path"], temp_path)
+        self.assertTrue(shown["temp_expires_at"])
+        self.assertNotIn(SECRETFILE_MARKER, json.dumps(shown))
+        temp = Path(str(temp_path))
+        self.assertEqual(temp.read_text(encoding="utf-8"), SECRETFILE_MARKER)
+        self.assertEqual(oct(temp.stat().st_mode)[-3:], "600")
+
+        # The direct content route stays shut even after the approval.
+        denied = self._tool("read_file", {"path": "/notes/vault.md"})
+        self.assertTrue(self._result(denied)["isError"])
+        self.assertNotIn(SECRETFILE_MARKER, json.dumps(denied))
+
+        # Denied requests publish nothing, and expiry shreds + flips the status.
+        other = self._structured(
+            "request_open_secret", {"path": "/notes/vault.md", "for_agent": True}
+        )
+        self.session.resolve_open_secret(other["request_id"], approved=False)
+        denied_status = self._structured(
+            "secret_request_status", {"request_id": other["request_id"]}
+        )
+        self.assertEqual(denied_status["status"], "denied")
+        self.assertIsNone(denied_status["temp_path"])
+
+        # An approved display without for_agent publishes no temp either.
+        plain = self._structured("request_open_secret", {"path": "/notes/vault.md"})
+        self.session.resolve_open_secret(plain["request_id"], approved=True)
+        plain_status = self._structured(
+            "secret_request_status", {"request_id": plain["request_id"]}
+        )
+        self.assertEqual(plain_status["status"], "shown")
+        self.assertIsNone(plain_status["temp_path"])
+
+        self.session._expire_agent_temp(request_id)
+        self.assertFalse(temp.exists())
+        expired = self._structured("secret_request_status", {"request_id": request_id})
+        self.assertEqual(expired["status"], "expired")
+        self.assertIsNone(expired["temp_path"])
 
     def test_unknown_tool_invalid_params(self) -> None:
         """An unknown tool is a JSON-RPC -32602 invalid-params error."""

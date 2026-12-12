@@ -292,7 +292,7 @@ The matrix that must hold (design §4 + §7.3):
 |---|---|---|---|---|---|---|
 | `normal` | yes | yes | yes (no confirm) | yes | yes | source editor (rendered: browser) |
 | `secret` | yes (+label) | **no** | yes, **after a confirmation dialog + tray notification** | no | **no** | native viewer (via UI confirm) |
-| `secretfile` | yes (+label) | **no** | **native plain-text viewer only**, confirmation required | no | **yes** (`request_open_secret` → the UI window opens; the agent never receives content) | native viewer |
+| `secretfile` | yes (+label) | **no** | **native plain-text viewer only**, confirmation required | no | **yes** (`request_open_secret` → the UI window opens; with `for_agent=true` the approved text goes to one short-lived `0600` temp copy the agent reads as a plain file — content never travels through the API) | native viewer |
 
 Also:
 - `can_raise`: MCP and UI may raise (`normal→secret`, `normal→secretfile`, `secret→secretfile`).
@@ -402,6 +402,11 @@ Rules:
 - `request_open_secret` (source `mcp`): only for level `secretfile`; appends a pending request
   (uuid) and emits a Qt signal/notification via a callback registered by the UI
   (`session.on_secret_request = callable(request: dict)`); returns
-  `{"request_id", "status": "pending"|"shown"|"denied"}`. The agent never gets the content.
+  `{"request_id", "status": "pending"|"shown"|"denied"}`. The agent never gets the content
+  through the API. With `for_agent=true` (MCP only) an approval instead writes the decrypted
+  text to one short-lived temp copy (`AGENT_TEMP_TTL_MS`, default 5 min; mode `0600` under
+  `<runtime>/agent-temp/`; shredded on expiry, on lock, or when a newer approval replaces
+  it) and publishes its path through `secret_request_status` for the agent to read as a
+  plain file. `vault.read_secret` stays UI-only.
 - `auto_lock_due()` compares wall clock with the last `touch(source="ui")`; the daemon polls it
   (a Qt timer in the GUI, a thread in the headless daemon).
