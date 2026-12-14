@@ -1,8 +1,8 @@
 """The plaintext ``meta.sqlite`` metadata index (SPEC/01 §6).
 
-This DB deliberately contains only names, levels, tags, path labels, the learning schedule and
-the append-only access log — never file content, folder-note text or FTS rows (the tests scan it
-for plaintext markers).
+This DB deliberately contains only names, levels, tags, relation labels, path labels, the learning
+schedule and the append-only access log — never file content, folder-note text or FTS rows (the
+tests scan it for plaintext markers).
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from ..errors import AlreadyExists, BadRequest, NotFound
 from ..util import atomic_write_bytes, normalize_logical_path, now_ms
 from .security import LEVELS
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_meta(key TEXT PRIMARY KEY, value TEXT);
@@ -97,6 +97,19 @@ CREATE TABLE IF NOT EXISTS file_tags(
   tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
   PRIMARY KEY(file_id, tag_id)
 );
+-- One row is one infobox field / one graph edge: ``label`` is the relation's type («نقش»,
+-- «همکار»), ``target`` the note it points at (empty for a plain-text value) and ``value`` the
+-- text (a date, a role, or the note's own name). A path, not an id, so a journal op from
+-- another device can carry it without that device's ids.
+CREATE TABLE IF NOT EXISTS relations(
+  id INTEGER PRIMARY KEY,
+  src_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  label TEXT NOT NULL,
+  target TEXT NOT NULL COLLATE NOCASE DEFAULT '',
+  value TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_relations_edge ON relations(src_id, label, target, value);
+CREATE INDEX IF NOT EXISTS idx_relations_target ON relations(target);
 CREATE TABLE IF NOT EXISTS access_log(
   id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, source TEXT NOT NULL,
   role TEXT NOT NULL, tool TEXT NOT NULL, target_path TEXT, outcome TEXT NOT NULL,
@@ -175,6 +188,18 @@ class Index:
         if "last_writer" not in columns:
             # Which client wrote the current revision — shown in the conflict dialog.
             self._conn.execute("ALTER TABLE files ADD COLUMN last_writer TEXT")
+        relation_columns = {
+            str(row["name"]) for row in self._conn.execute("PRAGMA table_info(relations)")
+        }
+        if relation_columns and "value" not in relation_columns:
+            # An infobox row may carry plain text instead of a note, so the column and the
+            # uniqueness of a row now include it (see _SCHEMA).
+            self._conn.execute("ALTER TABLE relations ADD COLUMN value TEXT NOT NULL DEFAULT ''")
+            self._conn.execute("DROP INDEX IF EXISTS idx_relations_edge")
+            self._conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_relations_edge "
+                "ON relations(src_id, label, target, value)"
+            )
         self._conn.execute(
             "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -334,6 +359,14 @@ class Index:
             rows = [row]
         ids = [int(r["id"]) for r in rows if r is not None]
         if ids:
+            # Edges *into* a deleted path dangle forever otherwise — and come back to life if the
+            # same name is created again. Deleting the row is what deletes the edge.
+            for removed in rows:
+                if removed is not None:
+                    self._conn.execute(
+                        "DELETE FROM relations WHERE target=? COLLATE NOCASE",
+                        (str(removed["logical_path"]),),
+                    )
             placeholders = ",".join("?" for _ in ids)
             self._conn.execute(
                 f"DELETE FROM file_versions WHERE file_id IN ({placeholders})", ids
@@ -468,6 +501,17 @@ class Index:
             updates.append((new, int(row["id"])))
         for new, row_id in updates:
             self._conn.execute("UPDATE files SET logical_path=? WHERE id=?", (new, row_id))
+        # An edge target is a path, so the move has to travel through the edges too — otherwise
+        # every relation that pointed at the old name is a dead link nobody can see.
+        self._conn.execute(
+            "UPDATE OR REPLACE relations SET target=? WHERE target=? COLLATE NOCASE",
+            (dest, source),
+        )
+        self._conn.execute(
+            "UPDATE OR REPLACE relations SET target=?||substr(target,?) "
+            "WHERE substr(target,1,?)=? COLLATE NOCASE",
+            (dest, len(source) + 1, len(prefix), prefix),
+        )
         self._conn.commit()
 
     def count(self) -> dict[str, Any]:
@@ -744,6 +788,216 @@ class Index:
             "GROUP BY t.id, t.name ORDER BY t.name COLLATE NOCASE"
         )
         return [dict(r) for r in cur.fetchall()]
+
+    # ----------------------------------------------------------------- relations
+    def set_relations(self, logical_path: str, relations: list[dict[str, Any]]) -> None:
+        """Replace the outgoing fields of a file.
+
+        A row is ``{"label": ..., "target": <note path>}`` (an edge) or
+        ``{"label": ..., "value": <text>}`` (a plain infobox row); both may be given, in which
+        case the text is a caption for the link.
+        """
+        row = self.require_file(logical_path)
+        file_id = int(row["id"])
+        self._conn.execute("DELETE FROM relations WHERE src_id=?", (file_id,))
+        seen: set[tuple[str, str, str]] = set()
+        for rel in relations:
+            label = str(rel.get("label") or "").strip()
+            raw_target = str(rel.get("target") or "").strip()
+            target = self._norm(raw_target) if raw_target else ""
+            value = str(rel.get("value") or "").strip()
+            if not label or (not target and not value):
+                continue
+            if target in ("", "/") and not value:
+                continue
+            if (label, target, value) in seen:
+                continue
+            seen.add((label, target, value))
+            self._conn.execute(
+                "INSERT OR IGNORE INTO relations(src_id, label, target, value) VALUES(?,?,?,?)",
+                (file_id, label, target, value),
+            )
+        self._conn.commit()
+
+    def get_relations(self, logical_path: str) -> list[dict[str, str]]:
+        """Return the outgoing fields of a file as ``label``/``target``/``value`` triples."""
+        row = self.require_file(logical_path)
+        cur = self._conn.execute(
+            "SELECT label, target, value FROM relations WHERE src_id=? "
+            "ORDER BY label COLLATE NOCASE, target COLLATE NOCASE, value COLLATE NOCASE",
+            (int(row["id"]),),
+        )
+        return [
+            {"label": str(r["label"]), "target": str(r["target"]), "value": str(r["value"])}
+            for r in cur.fetchall()
+        ]
+
+    def relations_of(self, logical_path: str) -> dict[str, Any]:
+        """Return a note's fields in both directions.
+
+        ``out`` keeps every row (a link resolves to its file, a plain value has no ``path``);
+        ``in`` is only links, because a text value cannot point here. A link whose file is gone
+        is skipped rather than reported: the edge is dead, and the caller asked about this note.
+        """
+        path = self._norm(logical_path)
+        row = self.require_file(path)
+        file_id = int(row["id"])
+        outgoing = self._conn.execute(
+            "SELECT r.label AS label, r.value AS value, f.logical_path AS path, "
+            "f.emoji AS emoji, f.sensitivity AS sensitivity, "
+            "CASE WHEN f.id IS NULL THEN 0 ELSE 1 END AS linked "
+            "FROM relations r LEFT JOIN files f ON f.logical_path=r.target COLLATE NOCASE "
+            "WHERE r.src_id=? "
+            "ORDER BY r.label COLLATE NOCASE, f.logical_path COLLATE NOCASE, r.value",
+            (file_id,),
+        ).fetchall()
+        incoming = self._conn.execute(
+            "SELECT r.label AS label, r.value AS value, s.logical_path AS path, "
+            "s.emoji AS emoji, s.sensitivity AS sensitivity "
+            "FROM relations r JOIN files s ON s.id=r.src_id "
+            "WHERE r.target=? COLLATE NOCASE ORDER BY s.logical_path COLLATE NOCASE",
+            (path,),
+        ).fetchall()
+        return {
+            "path": path,
+            "out": [dict(r) for r in outgoing],
+            "in": [dict(r) for r in incoming],
+        }
+
+    def search_entities(self, query: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Find notes by name or by any of their fields, with the fields attached.
+
+        A row matches on the note's name, a field's type, a field's text value, or the name of
+        the note a field points at — so «نجم» finds the company note even from a person's field.
+        """
+        like = "%" + str(query).strip() + "%"
+        cur = self._conn.execute(
+            "SELECT f.id AS id, f.logical_path AS logical_path, f.emoji AS emoji, "
+            "r.label AS label, r.value AS value, r.target AS target, "
+            "t.logical_path AS target_path, t.emoji AS target_emoji "
+            "FROM files f "
+            "LEFT JOIN relations r ON r.src_id=f.id "
+            "LEFT JOIN files t ON t.logical_path=r.target COLLATE NOCASE "
+            "WHERE f.is_dir=0 AND (f.logical_path LIKE ? OR r.label LIKE ? OR r.value LIKE ? "
+            "OR t.logical_path LIKE ?) "
+            "ORDER BY f.logical_path COLLATE NOCASE",
+            (like, like, like, like),
+        )
+        found: dict[int, dict[str, Any]] = {}
+        for row in cur.fetchall():
+            key = int(row["id"])
+            entry = found.setdefault(
+                key,
+                {
+                    "path": str(row["logical_path"]),
+                    "name": str(row["logical_path"]).rsplit("/", 1)[-1],
+                    "emoji": row["emoji"],
+                    "fields": [],
+                },
+            )
+            if row["label"]:
+                entry["fields"].append(
+                    {
+                        "label": str(row["label"]),
+                        "value": str(row["value"] or ""),
+                        "path": str(row["target_path"] or ""),
+                        "name": (str(row["target_path"]).rsplit("/", 1)[-1]
+                                 if row["target_path"] else ""),
+                        "emoji": row["target_emoji"],
+                    }
+                )
+        return list(found.values())[: int(limit)]
+
+    def graph(
+        self,
+        *,
+        limit: int | None = None,
+        seeds: list[str] | None = None,
+        exclude: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Return live graph edges and nodes, optionally filtered incrementally.
+
+        With no arguments, returns the full live graph (every note with at least one edge).
+        When ``limit`` / ``seeds`` / ``exclude`` are given:
+        - Without ``seeds``: returns the top ``limit`` nodes by total relation degree
+          (excluding ``exclude``) and the edges connecting them.
+        - With ``seeds``: returns up to ``limit`` new nodes (not in ``exclude``) that are
+          directly connected to at least one node in ``seeds``, ranked by total relation
+          degree, plus all edges connecting those new nodes to ``exclude | new``.
+        """
+        cur = self._conn.execute(
+            "SELECT r.label AS label, "
+            "s.logical_path AS source, s.emoji AS source_emoji, "
+            "t.logical_path AS target, t.emoji AS target_emoji "
+            "FROM relations r JOIN files s ON s.id=r.src_id "
+            "JOIN files t ON t.logical_path=r.target COLLATE NOCASE "
+            "WHERE r.target <> '' "
+            "ORDER BY r.label COLLATE NOCASE"
+        )
+        all_nodes: dict[str, dict[str, Any]] = {}
+        all_edges: list[dict[str, str]] = []
+        degree: dict[str, int] = {}
+        adj: dict[str, set[str]] = {}
+        for row in cur.fetchall():
+            src = str(row["source"])
+            dst = str(row["target"])
+            for path, emoji in ((src, row["source_emoji"]), (dst, row["target_emoji"])):
+                if path not in all_nodes:
+                    all_nodes[path] = {
+                        "path": path,
+                        "name": path.rsplit("/", 1)[-1],
+                        "emoji": emoji,
+                    }
+                    degree[path] = 0
+                    adj[path] = set()
+            degree[src] += 1
+            degree[dst] += 1
+            adj[src].add(dst)
+            adj[dst].add(src)
+            all_edges.append({"from": src, "to": dst, "label": str(row["label"])})
+
+        total_nodes = len(all_nodes)
+        total_edges = len(all_edges)
+
+        if limit is None and seeds is None and exclude is None:
+            nodes = [{**node, "degree": degree[path]} for path, node in all_nodes.items()]
+            return {
+                "nodes": nodes,
+                "edges": all_edges,
+                "total_nodes": total_nodes,
+                "total_edges": total_edges,
+                "has_more": False,
+            }
+
+        exclude_set = set(exclude or ())
+        if seeds is not None:
+            seed_set = set(seeds)
+            candidates = [
+                p for p in all_nodes
+                if p not in exclude_set and any(n in seed_set for n in adj[p])
+            ]
+        else:
+            candidates = [p for p in all_nodes if p not in exclude_set]
+
+        candidates.sort(key=lambda p: (-degree[p], p))
+        selected_list = candidates[: max(1, int(limit))] if limit is not None else candidates
+        selected_set = set(selected_list)
+        loaded_set = exclude_set | selected_set
+        edges = [
+            e for e in all_edges
+            if e["from"] in loaded_set
+            and e["to"] in loaded_set
+            and (e["from"] in selected_set or e["to"] in selected_set)
+        ]
+        nodes = [{**all_nodes[p], "degree": degree[p]} for p in selected_list]
+        has_more = len(loaded_set & set(all_nodes)) < total_nodes
+        return {
+            "nodes": nodes,
+            "edges": edges,
+            "total_nodes": total_nodes,
+            "total_edges": total_edges,
+            "has_more": has_more,
+        }
 
     # ----------------------------------------------------------------------- log
     def log_access(

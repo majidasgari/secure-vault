@@ -2162,3 +2162,78 @@ class LearningSpaTest(unittest.TestCase):
             self.assertEqual(missing, [], f"{path.name}: {missing}")
 
 
+class GraphIncrementalTest(_WebTestCase):
+    """The web API for incremental knowledge-graph loading."""
+
+    def test_graph_incremental_via_api(self) -> None:
+        """POST /api/call vault.graph supports limit, seeds, and exclude."""
+        for name in ("hub", "mid", "leaf1", "leaf2"):
+            self.call("vault.write_file", {"path": f"/graph/{name}.md", "content": f"# {name}"})
+        self.call(
+            "vault.set_relations",
+            {
+                "path": "/graph/hub.md",
+                "relations": [
+                    {"label": "r", "target": "/graph/mid.md"},
+                    {"label": "r", "target": "/graph/leaf1.md"},
+                ],
+            },
+        )
+        self.call(
+            "vault.set_relations",
+            {"path": "/graph/mid.md", "relations": [{"label": "r", "target": "/graph/leaf2.md"}]},
+        )
+
+        status, first = self.call("vault.graph", {"limit": 2})
+        self.assertEqual(status, 200)
+        res1 = first["result"]
+        self.assertEqual([n["path"] for n in res1["nodes"]], ["/graph/hub.md", "/graph/mid.md"])
+        self.assertEqual(res1["total_nodes"], 4)
+        self.assertTrue(res1["has_more"])
+
+        status, second = self.call(
+            "vault.graph",
+            {"limit": 2, "seeds": ["/graph/mid.md"], "exclude": ["/graph/hub.md", "/graph/mid.md"]},
+        )
+        self.assertEqual(status, 200)
+        res2 = second["result"]
+        self.assertEqual([n["path"] for n in res2["nodes"]], ["/graph/leaf2.md"])
+        self.assertTrue(res2["has_more"])
+
+
+class GraphIncrementalSpaTest(unittest.TestCase):
+    """The SPA's incremental graph loading: initial top-50 and zoom-in seed expansion."""
+
+    def setUp(self) -> None:
+        self.js = (WEBUI_DIR / "app.js").read_text(encoding="utf-8")
+
+    def _function(self, name: str) -> str:
+        start = self.js.index(f"function {name}(")
+        index = self.js.index("{", start)
+        depth = 0
+        for offset in range(index, len(self.js)):
+            if self.js[offset] == "{":
+                depth += 1
+            elif self.js[offset] == "}":
+                depth -= 1
+                if depth == 0:
+                    return self.js[start : offset + 1]
+        raise AssertionError(f"unbalanced braces in {name}")
+
+    def test_initial_load_requests_top_50(self) -> None:
+        self.assertIn("var GRAPH_BATCH_SIZE = 50;", self.js)
+        load = self._function("loadGraph")
+        self.assertIn("limit: GRAPH_BATCH_SIZE", load)
+
+    def test_zoom_in_schedules_seed_expansion(self) -> None:
+        zoom = self._function("graphZoom")
+        self.assertIn("ev.deltaY < 0", zoom)
+        self.assertIn("scheduleGraphExpand()", zoom)
+        expand = self._function("expandGraphInView")
+        self.assertIn("graphNodesInView()", expand)
+        self.assertIn("seeds: seeds", expand)
+        self.assertIn("exclude: exclude", expand)
+        self.assertIn("mergeGraphBatch(", expand)
+
+
+

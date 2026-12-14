@@ -34,7 +34,15 @@ INSTRUCTIONS = (
     "کد یکبارمصرف (otp). Bank-card entries instead carry: بانک, شماره کارت, تاریخ انقضا, "
     "CVV2, رمز دوم, شماره حساب, شبا, صاحب حساب. English labels (username/password/url/otp, "
     "site/category, bank/card number/expiry/cvv2/pin2/account/sheba/holder) mean the same. "
-    "A '##' line starts the free-form notes section. Empty fields are omitted, never blank."
+    "A '##' line starts the free-form notes section. Empty fields are omitted, never blank. "
+    "Knowledge graph: people, companies, projects and other entities are ordinary notes under "
+    "'/گراف دانش/' (one subfolder per kind — e.g. افراد، شرکت ها، موضوعات). An entity note is a "
+    "'# title' line, one abstract paragraph, then the body. Its infobox is structured data, never "
+    "a markdown table: set_relations(path, [{label: 'نقش', target: '/path/to/company.md'}, "
+    "{label: 'متولد', value: '۱۳۶۰'}]) writes the rows (label = the relation type; value = plain "
+    "text; target = another note), relations(path) reads them back and graph() returns every edge. "
+    "search_entities(query) finds an entity by its name or any field — call it before creating an "
+    "entity and whenever a person or company comes up, so the same one is never duplicated."
 )
 
 # JSON-RPC error codes.
@@ -357,6 +365,61 @@ _TOOL_SPECS: list[dict[str, Any]] = [
         {"tag": {"type": "string"}},
         ["tag"],
         _forward("vault.files_by_tag"),
+    ),
+    _tool(
+        "set_relations",
+        "Replace a note's fields: its infobox rows and its graph edges. Each row is a relation "
+        "type (label) plus either a value (plain text — a date, a role) or the path of another "
+        "note (an edge in the graph), or both. Write the target note first; an unknown path is "
+        "an error. This replaces the whole set — read it with relations first if you only mean "
+        "to add one row.",
+        {
+            "path": {"type": "string"},
+            "relations": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "label": {"type": "string"},
+                        "value": {"type": "string"},
+                        "target": {"type": "string"},
+                    },
+                    "required": ["label"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        ["path", "relations"],
+        _forward("vault.set_relations"),
+    ),
+    _tool(
+        "relations",
+        "Return a note's fields in both directions: its infobox rows (type + value or note) and "
+        "the notes that point here.",
+        {"path": {"type": "string"}},
+        ["path"],
+        _forward("vault.relations"),
+    ),
+    _tool(
+        "graph",
+        "Return every note that takes part in at least one relation, plus the labelled edges "
+        "between them: the whole knowledge graph in one call.",
+        {},
+        [],
+        _forward("vault.graph"),
+    ),
+    _tool(
+        "search_entities",
+        "Find an entity (a person, company, project — any note with infobox fields) by name or by "
+        "any field: its relation types, its values, or the notes it links to. Each hit carries its "
+        "infobox rows; read the note itself with read_file for the full text. Use this before "
+        "creating an entity, and whenever a name comes up in a task.",
+        {
+            "query": {"type": "string"},
+            "limit": {"type": "integer", "default": 20},
+        },
+        ["query"],
+        _forward("vault.search_entities"),
     ),
     _tool(
         "semantic_status",

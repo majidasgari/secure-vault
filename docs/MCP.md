@@ -106,6 +106,10 @@ All tools accept a JSON object and return an object. Paths use the vault-absolut
 | `write_file_note` | `path` (req), `text` (req) | `{"path","updated":true}` |
 | `all_tags` | — | `{"tags":[{name,count}]}` (metadata) |
 | `files_by_tag` | `tag` (req) | `{"tag","count","results":[…]}` (metadata) |
+| `set_relations` | `path` (req), `relations`: `[{label, target}]` (req) | `{path, out:[{label,path,name,emoji}], in:[…]}` — replaces the note's outgoing edges; an unknown target is `BAD_REQUEST` |
+| `relations` | `path` (req) | `{path, out:[…], in:[…]}` — the note's labelled edges in both directions (metadata) |
+| `graph` | — | `{nodes:[{path,name,emoji}], edges:[{from,to,label}]}` — every note with at least one edge (metadata) |
+| `search_entities` | `query` (req), `limit` (default 20) | `{query,count,results:[{path,name,emoji,fields:[{label,value,path,name}]}]}` — name, relation type, value or linked note all match (metadata) |
 | `learning_list` | — | `{"now","due":[…],"upcoming":[…],"count","intervals":[1,2,4,8,16,32]}`; each card is `{name,path,sensitivity,emoji,stage,total,due,started,seen,completed,overdue_days}` (metadata) |
 | `learning_start` | `path` (req) | the card entry — idempotent: a note already in learning keeps its schedule |
 | `learning_seen` | `path` (req) | the card entry after one review, or `{"path","stage","total","due":0,"completed":true}` when the sixth review ends the cycle |
@@ -173,7 +177,7 @@ When the vault is locked (or the daemon is not running):
 
 | works while locked | fails while locked |
 |---|---|
-| `vault_status`, `list_folder`, `search_filenames`, `all_tags`, `files_by_tag`, `semantic_status`, `get_access_log`, `resources/read` of `vault://status` | every content tool, `read_folder_note`, `read_file_note`, `digest`, `request_open_secret`, `resources/read` of a note |
+| `vault_status`, `list_folder`, `search_filenames`, `all_tags`, `files_by_tag`, `relations`, `graph`, `semantic_status`, `get_access_log`, `resources/read` of `vault://status` | every content tool, `set_relations`, `read_folder_note`, `read_file_note`, `digest`, `request_open_secret`, `resources/read` of a note |
 
 Failure is `-32000` with `data.code = "VAULT_LOCKED"` when locked, or `-32000` with
 `data.code = "VAULT_NOT_RUNNING"` when no app is running. The bridge never starts the

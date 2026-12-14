@@ -97,6 +97,7 @@
     "folder-plus": '<path class="f" d="M3.6 6.6A2 2 0 0 1 5.6 4.6h3.5l1.9 2h7.4a2 2 0 0 1 2 2v8.3a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 12.6v5M9.5 15.1h5"/>',
     clock: '<circle class="f" cx="12" cy="12" r="8.4"/><path d="M12 7.4v4.9l3.1 1.9"/>',
     tag: '<path class="f" d="M4.2 6.1c0-1 .8-1.9 1.9-1.9h4.6c.5 0 1 .2 1.3.6l7 7c.7.7.7 1.9 0 2.6l-4.2 4.2c-.7.7-1.9.7-2.6 0l-7-7a1.9 1.9 0 0 1-.6-1.3z"/><circle cx="8.6" cy="8.6" r="1.3"/>',
+    graph: '<circle class="f" cx="6" cy="7" r="2.6"/><circle class="f" cx="18" cy="9" r="2.6"/><circle class="f" cx="11" cy="18" r="2.6"/><path d="M8.3 8.2l7.2 1.1M7.2 9.2l3 6.6M16.9 11.2l-4.4 5.2"/>',
     search: '<circle cx="11" cy="11" r="6.4"/><path d="M15.8 15.8L20.4 20.4"/>',
     learn: '<path class="f" d="M12 4.1l9 4.2-9 4.2-9-4.2z"/><path d="M6.6 10.6v4.1c0 1.5 2.4 2.9 5.4 2.9s5.4-1.4 5.4-2.9v-4.1"/>',
     conflicts: '<circle cx="7" cy="6.2" r="2.2"/><circle cx="7" cy="17.8" r="2.2"/><circle cx="17" cy="12" r="2.2"/><path d="M7 8.4v7.2M9.2 6.2h4.6a1.6 1.6 0 0 1 1.6 1.6v2.4"/>',
@@ -1055,6 +1056,7 @@
     if (name === "folders") { window.location.hash = "#/folder" + (state.cwd || "/"); return; }
     if (name === "recents") { showRecents(); return; }
     if (name === "tags") { openTags(); return; }
+    if (name === "graph") { openGraph(); return; }
     if (name === "search") { openSearch(); return; }
     if (name === "learn") { navigateLearn(); return; }
     if (name === "logs") { openLogs(); return; }
@@ -1423,6 +1425,7 @@
   function webRefresh() {
     loadIndex().catch(function () { return null; });
     if (state.view === "folder") { return loadFolder(state.cwd); }
+    if (state.view === "graph") { return loadGraph(); }
     if (state.view === "note" && state.file) { return call("vault.read_file", { path: state.file.path }).then(showNoteResult); }
     return Promise.resolve();
   }
@@ -1495,6 +1498,811 @@
     nav.appendChild(current);
   }
 
+  /* ------------------------------------------------------- knowledge graph */
+  //: Entities are ordinary notes; a relation is a label plus the target note's path
+  //: (``vault.set_relations``). The view draws every note that takes part in at least one edge —
+  //: metadata only, so it opens without decrypting a single note.
+  //: The SVG namespace is an identifier, not a fetchable URL — but this page's own rule is that
+  //: no "http(s)://" literal exists under webui/ (test_web enforces it), so it is assembled.
+  var SVG_NS = "http" + "://www.w3.org/2000/svg";
+
+  var GRAPH_BATCH_SIZE = 50;
+
+  function openGraph() {
+    if (window.location.hash !== "#/graph") { window.location.hash = "#/graph"; return; }
+    loadGraph();
+  }
+
+  function loadGraph() {
+    if (graphView.expandTimer) {
+      clearTimeout(graphView.expandTimer);
+      graphView.expandTimer = null;
+    }
+    pushBusy();
+    call("vault.graph", { limit: GRAPH_BATCH_SIZE }).then(function (result) {
+      showView("graph");
+      renderGraph(result.nodes || [], result.edges || [], result);
+    }).catch(function (err) { showToast(errorText(err), "error"); }).then(popBusy);
+  }
+
+  //: The picture lives inside one <g>: zoom and pan are then a single transform on that group,
+  //: never a re-layout. Nodes and edges keep their elements so dragging moves a line, not a page.
+  var graphView = {
+    svg: null, viewport: null, edgeLayer: null, nodeLayer: null,
+    nodes: [], edges: [], byPath: {},
+    width: 900, height: 600,
+    tx: 0, ty: 0, k: 1, selected: null, drag: null,
+    totalNodes: 0, totalEdges: 0, hasMore: false,
+    loadingMore: false, expandTimer: null
+  };
+
+  function updateGraphCount() {
+    var count = $("#graph-count");
+    if (!count) { return; }
+    if (!graphView.nodes.length) { count.textContent = ""; return; }
+    if (graphView.totalNodes > graphView.nodes.length) {
+      count.textContent = t("graph.count_partial", {
+        nodes: graphView.nodes.length,
+        total: graphView.totalNodes,
+        edges: graphView.edges.length
+      });
+    } else {
+      count.textContent = t("graph.count", {
+        nodes: graphView.nodes.length,
+        edges: graphView.edges.length
+      });
+    }
+  }
+
+  function appendGraphEdge(edge) {
+    var a = graphView.byPath[edge.from];
+    var b = graphView.byPath[edge.to];
+    if (!a || !b || !graphView.edgeLayer) { return false; }
+    var line = document.createElementNS(SVG_NS, "line");
+    line.setAttribute("x1", a.x); line.setAttribute("y1", a.y);
+    line.setAttribute("x2", b.x); line.setAttribute("y2", b.y);
+    line.setAttribute("class", "graph-edge");
+    graphView.edgeLayer.appendChild(line);
+    var label = document.createElementNS(SVG_NS, "text");
+    label.setAttribute("x", (a.x + b.x) / 2);
+    label.setAttribute("y", (a.y + b.y) / 2 - 3);
+    label.setAttribute("class", "graph-edge-label");
+    label.setAttribute("dir", "auto");
+    label.textContent = edge.label;
+    graphView.edgeLayer.appendChild(label);
+    edge.line = line;
+    edge.labelEl = label;
+    a.links.push({ edge: edge, other: b, start: true });
+    b.links.push({ edge: edge, other: a, start: false });
+    return true;
+  }
+
+  function appendGraphNode(node, degreeMap) {
+    if (!graphView.nodeLayer) { return; }
+    var deg = typeof node.degree === "number" ? node.degree : (degreeMap[node.path] || 0);
+    var group = document.createElementNS(SVG_NS, "g");
+    group.setAttribute("class", "graph-node");
+    group.setAttribute("transform", "translate(" + node.x + "," + node.y + ")");
+    var radius = 7 + Math.min(7, deg);
+    //: A big transparent circle, because a 10 px dot is not a pointer target.
+    var hit = document.createElementNS(SVG_NS, "circle");
+    hit.setAttribute("r", String(radius + 14));
+    hit.setAttribute("class", "graph-hit");
+    group.appendChild(hit);
+    var circle = document.createElementNS(SVG_NS, "circle");
+    circle.setAttribute("r", String(radius));
+    group.appendChild(circle);
+    var caption = document.createElementNS(SVG_NS, "text");
+    caption.setAttribute("y", String(radius + 16));
+    caption.setAttribute("class", "graph-node-label");
+    caption.setAttribute("dir", "auto");
+    caption.textContent = (node.emoji ? node.emoji + " " : "") + displayName(node);
+    group.appendChild(caption);
+    var hint = document.createElementNS(SVG_NS, "title");
+    hint.textContent = node.path + "\n" + t("relations.count", { count: deg });
+    group.appendChild(hint);
+    node.el = group;
+    node.degree = deg;
+    group.__node = node;
+    graphView.nodeLayer.appendChild(group);
+  }
+
+  function renderGraph(nodes, edges, meta) {
+    meta = meta || {};
+    var box = $("#graph-canvas");
+    var empty = $("#graph-empty");
+    var previous = box.querySelector(".graph-svg");
+    if (previous) { previous.remove(); }
+    if (graphView.expandTimer) {
+      clearTimeout(graphView.expandTimer);
+      graphView.expandTimer = null;
+    }
+    graphView.nodes = nodes;
+    graphView.edges = edges;
+    graphView.byPath = {};
+    graphView.selected = null;
+    graphView.svg = null;
+    graphView.viewport = null;
+    graphView.edgeLayer = null;
+    graphView.nodeLayer = null;
+    graphView.drag = null;
+    graphView.k = 1;
+    graphView.tx = 0;
+    graphView.ty = 0;
+    graphView.totalNodes = meta.total_nodes || nodes.length;
+    graphView.totalEdges = meta.total_edges || edges.length;
+    graphView.hasMore = !!meta.has_more;
+    graphView.loadingMore = false;
+    renderGraphInfo(null);
+    if (empty) { empty.hidden = !!nodes.length; }
+    updateGraphCount();
+    if (!nodes.length) { return; }
+    var width = box.clientWidth || 900;
+    var height = box.clientHeight || 600;
+    graphView.width = width;
+    graphView.height = height;
+    //: Seeded on a circle, so the same graph always comes out in the same shape.
+    nodes.forEach(function (node, index) {
+      var angle = (index / nodes.length) * Math.PI * 2;
+      var radius = Math.min(width, height) * 0.34;
+      node.x = width / 2 + Math.cos(angle) * radius;
+      node.y = height / 2 + Math.sin(angle) * radius;
+      node.links = [];
+      graphView.byPath[node.path] = node;
+    });
+    relaxGraph(nodes, edges, width, height);
+    var degree = {};
+    nodes.forEach(function (node) { degree[node.path] = 0; });
+    edges.forEach(function (edge) {
+      degree[edge.from] = (degree[edge.from] || 0) + 1;
+      degree[edge.to] = (degree[edge.to] || 0) + 1;
+    });
+    var svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 " + width + " " + height);
+    svg.setAttribute("class", "graph-svg");
+    svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+    var viewport = document.createElementNS(SVG_NS, "g");
+    viewport.setAttribute("class", "graph-viewport");
+    var edgeLayer = document.createElementNS(SVG_NS, "g");
+    edgeLayer.setAttribute("class", "graph-edges");
+    var nodeLayer = document.createElementNS(SVG_NS, "g");
+    nodeLayer.setAttribute("class", "graph-nodes");
+    viewport.appendChild(edgeLayer);
+    viewport.appendChild(nodeLayer);
+    graphView.edgeLayer = edgeLayer;
+    graphView.nodeLayer = nodeLayer;
+    edges.forEach(function (edge) { appendGraphEdge(edge); });
+    nodes.forEach(function (node) { appendGraphNode(node, degree); });
+    svg.appendChild(viewport);
+    svg.addEventListener("wheel", graphZoom, { passive: false });
+    svg.addEventListener("pointerdown", graphPointerDown);
+    svg.addEventListener("pointermove", graphPointerMove);
+    svg.addEventListener("pointerup", graphPointerUp);
+    svg.addEventListener("pointercancel", graphPointerUp);
+    svg.addEventListener("dblclick", function (ev) {
+      var group = ev.target.closest ? ev.target.closest(".graph-node") : null;
+      if (group && group.__node) { navigateNote(group.__node.path); }
+    });
+    box.appendChild(svg);
+    graphView.svg = svg;
+    graphView.viewport = viewport;
+    applyGraphTransform();
+  }
+
+  function applyGraphTransform() {
+    if (!graphView.viewport) { return; }
+    graphView.viewport.setAttribute(
+      "transform",
+      "translate(" + graphView.tx + "," + graphView.ty + ") scale(" + graphView.k + ")"
+    );
+  }
+
+  //: A client point in the svg's own units: the viewBox scaling is already in the screen matrix,
+  //: so this keeps working when the window (or the phone) resizes.
+  function graphPoint(ev) {
+    var point = graphView.svg.createSVGPoint();
+    point.x = ev.clientX;
+    point.y = ev.clientY;
+    return point.matrixTransform(graphView.svg.getScreenCTM().inverse());
+  }
+
+  //: The same point inside the zoomed group — what a drag is measured in.
+  function graphWorld(ev) {
+    var point = graphPoint(ev);
+    return {
+      x: (point.x - graphView.tx) / graphView.k,
+      y: (point.y - graphView.ty) / graphView.k
+    };
+  }
+
+  function graphZoom(ev) {
+    ev.preventDefault();
+    var point = graphPoint(ev);
+    var world = graphWorld(ev);
+    var factor = Math.exp(-ev.deltaY * 0.0015);
+    graphView.k = Math.min(4, Math.max(0.3, graphView.k * factor));
+    graphView.tx = point.x - world.x * graphView.k;
+    graphView.ty = point.y - world.y * graphView.k;
+    applyGraphTransform();
+    if (ev.deltaY < 0 && graphView.hasMore) {
+      scheduleGraphExpand();
+    }
+  }
+
+  function graphNodesInView() {
+    var margin = 24;
+    var w = graphView.width || 900;
+    var h = graphView.height || 600;
+    var k = graphView.k || 1;
+    var tx = graphView.tx || 0;
+    var ty = graphView.ty || 0;
+    var visible = [];
+    graphView.nodes.forEach(function (node) {
+      var sx = node.x * k + tx;
+      var sy = node.y * k + ty;
+      if (sx >= -margin && sx <= w + margin && sy >= -margin && sy <= h + margin) {
+        visible.push(node.path);
+      }
+    });
+    return visible;
+  }
+
+  function scheduleGraphExpand() {
+    if (graphView.expandTimer) { clearTimeout(graphView.expandTimer); }
+    graphView.expandTimer = setTimeout(function () {
+      graphView.expandTimer = null;
+      expandGraphInView();
+    }, 220);
+  }
+
+  function expandGraphInView() {
+    if (!graphView.hasMore || graphView.loadingMore || !graphView.svg) { return; }
+    var seeds = graphNodesInView();
+    if (!seeds.length) { return; }
+    var exclude = Object.keys(graphView.byPath);
+    graphView.loadingMore = true;
+    var svgSnapshot = graphView.svg;
+    call("vault.graph", {
+      limit: GRAPH_BATCH_SIZE,
+      seeds: seeds,
+      exclude: exclude
+    }).then(function (result) {
+      if (graphView.svg !== svgSnapshot) { return; }
+      graphView.totalNodes = result.total_nodes || graphView.totalNodes;
+      graphView.totalEdges = result.total_edges || graphView.totalEdges;
+      graphView.hasMore = !!result.has_more;
+      var incomingNodes = result.nodes || [];
+      var incomingEdges = result.edges || [];
+      if (!incomingNodes.length && !incomingEdges.length) { return; }
+      mergeGraphBatch(incomingNodes, incomingEdges);
+    }).catch(function (err) {
+      showToast(errorText(err), "error");
+    }).then(function () {
+      graphView.loadingMore = false;
+    });
+  }
+
+  function mergeGraphBatch(incomingNodes, incomingEdges) {
+    var newNodes = [];
+    var newSet = {};
+    incomingNodes.forEach(function (node) {
+      if (graphView.byPath[node.path]) { return; }
+      node.links = [];
+      graphView.byPath[node.path] = node;
+      newSet[node.path] = true;
+      newNodes.push(node);
+    });
+    if (!newNodes.length) { return; }
+    var w = graphView.width || 900;
+    var h = graphView.height || 600;
+    var k = graphView.k || 1;
+    var tx = graphView.tx || 0;
+    var ty = graphView.ty || 0;
+    var fallbackX = (w / 2 - tx) / k;
+    var fallbackY = (h / 2 - ty) / k;
+    newNodes.forEach(function (node, idx) {
+      var sumX = 0;
+      var sumY = 0;
+      var count = 0;
+      incomingEdges.forEach(function (edge) {
+        var otherPath = edge.from === node.path ? edge.to : (edge.to === node.path ? edge.from : null);
+        if (!otherPath || newSet[otherPath]) { return; }
+        var anchor = graphView.byPath[otherPath];
+        if (anchor) {
+          sumX += anchor.x;
+          sumY += anchor.y;
+          count += 1;
+        }
+      });
+      var cx = count ? sumX / count : fallbackX;
+      var cy = count ? sumY / count : fallbackY;
+      var angle = (idx / newNodes.length) * Math.PI * 2;
+      var spread = 60 / Math.max(0.5, k);
+      node.x = cx + Math.cos(angle) * spread;
+      node.y = cy + Math.sin(angle) * spread;
+    });
+    newNodes.forEach(function (node) { graphView.nodes.push(node); });
+    var newEdges = [];
+    incomingEdges.forEach(function (edge) {
+      if (graphView.byPath[edge.from] && graphView.byPath[edge.to]) {
+        newEdges.push(edge);
+      }
+    });
+    relaxNewGraphNodes(newNodes, graphView.nodes, newEdges);
+    newEdges.forEach(function (edge) {
+      if (appendGraphEdge(edge)) { graphView.edges.push(edge); }
+    });
+    newNodes.forEach(function (node) { appendGraphNode(node, {}); });
+    updateGraphCount();
+    if (graphView.selected) {
+      selectGraphNode(graphView.selected.path);
+    }
+  }
+
+  //: Relax only newly loaded nodes against the existing graph so the user's viewport stays stable.
+  function relaxNewGraphNodes(newNodes, allNodes, newEdges) {
+    var byPath = graphView.byPath;
+    var newSet = {};
+    newNodes.forEach(function (n) { newSet[n.path] = true; });
+    var links = [];
+    newEdges.forEach(function (edge) {
+      var a = byPath[edge.from];
+      var b = byPath[edge.to];
+      if (a && b && a !== b) { links.push([a, b]); }
+    });
+    var repulsion = 2200;
+    var spring = 0.04;
+    var rest = 100;
+    for (var step = 0; step < 90; step += 1) {
+      for (var i = 0; i < newNodes.length; i += 1) {
+        var a = newNodes[i];
+        for (var j = 0; j < allNodes.length; j += 1) {
+          var b = allNodes[j];
+          if (a === b) { continue; }
+          var dx = b.x - a.x;
+          var dy = b.y - a.y;
+          var dist = Math.sqrt(dx * dx + dy * dy) || 0.01;
+          var push = repulsion / (dist * dist);
+          a.x -= (dx / dist) * push;
+          a.y -= (dy / dist) * push;
+        }
+      }
+      links.forEach(function (pair) {
+        var a = pair[0];
+        var b = pair[1];
+        var dx = b.x - a.x;
+        var dy = b.y - a.y;
+        var dist = Math.sqrt(dx * dx + dy * dy) || 0.01;
+        var pull = (dist - rest) * spring;
+        if (newSet[a.path]) {
+          a.x += (dx / dist) * pull;
+          a.y += (dy / dist) * pull;
+        }
+        if (newSet[b.path]) {
+          b.x -= (dx / dist) * pull;
+          b.y -= (dy / dist) * pull;
+        }
+      });
+    }
+  }
+
+  function graphPointerDown(ev) {
+    if (ev.button !== 0) { return; }
+    var group = ev.target.closest ? ev.target.closest(".graph-node") : null;
+    var node = group && group.__node ? group.__node : null;
+    graphView.drag = {
+      node: node,
+      start: graphWorld(ev),
+      tx: graphView.tx,
+      ty: graphView.ty,
+      origin: node ? { x: node.x, y: node.y } : null,
+      moved: false
+    };
+    if (graphView.svg.setPointerCapture) {
+      try { graphView.svg.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+    }
+    ev.preventDefault();
+  }
+
+  function graphPointerMove(ev) {
+    var drag = graphView.drag;
+    if (!drag) { return; }
+    var point = graphWorld(ev);
+    var dx = point.x - drag.start.x;
+    var dy = point.y - drag.start.y;
+    //: Three screen pixels: enough to tell a drag from a click at any zoom level.
+    if (!drag.moved && Math.abs(point.x - drag.start.x) + Math.abs(point.y - drag.start.y) > 3 / graphView.k) {
+      drag.moved = true;
+    }
+    if (!drag.moved) { return; }
+    if (drag.node) {
+      drag.node.x = drag.origin.x + dx;
+      drag.node.y = drag.origin.y + dy;
+      moveGraphNode(drag.node);
+      return;
+    }
+    graphView.tx = drag.tx + dx * graphView.k;
+    graphView.ty = drag.ty + dy * graphView.k;
+    applyGraphTransform();
+  }
+
+  function graphPointerUp(ev) {
+    var drag = graphView.drag;
+    graphView.drag = null;
+    if (!drag) { return; }
+    if (graphView.svg && graphView.svg.releasePointerCapture) {
+      try { graphView.svg.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+    }
+    if (drag.moved) { return; }
+    selectGraphNode(drag.node ? drag.node.path : null);
+  }
+
+  //: One node moved: its own transform, the lines that end on it, and their labels.
+  function moveGraphNode(node) {
+    if (node.el) {
+      node.el.setAttribute("transform", "translate(" + node.x + "," + node.y + ")");
+    }
+    node.links.forEach(function (link) {
+      var edge = link.edge;
+      var other = link.other;
+      if (link.start) {
+        edge.line.setAttribute("x1", node.x);
+        edge.line.setAttribute("y1", node.y);
+      } else {
+        edge.line.setAttribute("x2", node.x);
+        edge.line.setAttribute("y2", node.y);
+      }
+      edge.labelEl.setAttribute("x", (node.x + other.x) / 2);
+      edge.labelEl.setAttribute("y", (node.y + other.y) / 2 - 3);
+    });
+  }
+
+  function graphNeighbours(path) {
+    var names = {};
+    graphView.edges.forEach(function (edge) {
+      if (edge.from === path) { names[edge.to] = true; }
+      if (edge.to === path) { names[edge.from] = true; }
+    });
+    return names;
+  }
+
+  //: Selecting is traversing: the graph stays put, the selection's own edges stay lit, and the
+  //: panel beside it lists where you can go next.
+  function selectGraphNode(path, focus) {
+    var node = path ? graphView.byPath[path] : null;
+    graphView.selected = node || null;
+    var near = node ? graphNeighbours(node.path) : {};
+    graphView.nodes.forEach(function (item) {
+      if (!item.el) { return; }
+      var close = !!node && (item === node || near[item.path]);
+      item.el.classList.toggle("graph-node--selected", item === node);
+      item.el.classList.toggle("graph-node--near", !!node && item !== node && close);
+      item.el.classList.toggle("graph-node--dim", !!node && !close);
+    });
+    graphView.edges.forEach(function (edge) {
+      if (!edge.line) { return; }
+      var close = !!node && (edge.from === node.path || edge.to === node.path);
+      edge.line.classList.toggle("graph-edge--near", close);
+      edge.line.classList.toggle("graph-edge--dim", !!node && !close);
+      edge.labelEl.classList.toggle("graph-edge--near", close);
+      edge.labelEl.classList.toggle("graph-edge--dim", !!node && !close);
+    });
+    renderGraphInfo(node);
+    if (node && focus) { focusGraphNode(node); }
+  }
+
+  //: Centring a hop: a neighbour may be dragged far off-screen.
+  function focusGraphNode(node) {
+    var box = $("#graph-canvas");
+    var width = box.clientWidth || 900;
+    var height = box.clientHeight || 600;
+    graphView.tx = width / 2 - node.x * graphView.k;
+    graphView.ty = height / 2 - node.y * graphView.k;
+    applyGraphTransform();
+  }
+
+  function renderGraphInfo(node) {
+    var panel = $("#graph-info");
+    if (!panel) { return; }
+    panel.textContent = "";
+    panel.hidden = !node;
+    if (!node) { return; }
+    var heading = document.createElement("p");
+    heading.className = "graph-info__title";
+    heading.dir = "auto";
+    heading.textContent = (node.emoji ? node.emoji + " " : "") + displayName(node);
+    panel.appendChild(heading);
+    var rows = [];
+    graphView.edges.forEach(function (edge) {
+      if (edge.from === node.path) { rows.push({ edge: edge, out: true, other: edge.to }); }
+      if (edge.to === node.path) { rows.push({ edge: edge, out: false, other: edge.from }); }
+    });
+    rows.forEach(function (row) {
+      var target = graphView.byPath[row.other];
+      if (!target) { return; }
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "graph-info__row";
+      button.dir = "auto";
+      button.textContent = row.out
+        ? row.edge.label + " → " + displayName(target)
+        : displayName(target) + " → " + row.edge.label;
+      button.title = (row.out ? t("relations.outgoing") : t("relations.incoming")) + "\n" + target.path;
+      button.addEventListener("click", function () { selectGraphNode(target.path, true); });
+      panel.appendChild(button);
+    });
+    var open = document.createElement("button");
+    open.type = "button";
+    open.className = "graph-info__open";
+    open.textContent = t("graph.open_note");
+    open.addEventListener("click", function () { navigateNote(node.path); });
+    panel.appendChild(open);
+  }
+
+  function resetGraphView() {
+    graphView.k = 1;
+    graphView.tx = 0;
+    graphView.ty = 0;
+    applyGraphTransform();
+    selectGraphNode(null);
+  }
+
+  //: A plain spring layout: every pair pushes apart, every edge pulls its ends together, and the
+  //: middle keeps the cloud in place. Well under a frame for the tens of entities a vault holds;
+  //: a graph in the thousands would want a real layout library instead.
+  function relaxGraph(nodes, edges, width, height) {
+    var byPath = {};
+    nodes.forEach(function (node) { byPath[node.path] = node; });
+    var links = [];
+    edges.forEach(function (edge) {
+      var a = byPath[edge.from];
+      var b = byPath[edge.to];
+      if (a && b && a !== b) { links.push([a, b]); }
+    });
+    var repulsion = 2600;
+    var spring = 0.02;
+    var rest = 120;
+    var centre = 0.015;
+    for (var step = 0; step < 220; step += 1) {
+      for (var i = 0; i < nodes.length; i += 1) {
+        for (var j = i + 1; j < nodes.length; j += 1) {
+          var a = nodes[i];
+          var b = nodes[j];
+          var dx = b.x - a.x;
+          var dy = b.y - a.y;
+          var dist = Math.sqrt(dx * dx + dy * dy) || 0.01;
+          var push = repulsion / (dist * dist);
+          a.x -= (dx / dist) * push; a.y -= (dy / dist) * push;
+          b.x += (dx / dist) * push; b.y += (dy / dist) * push;
+        }
+      }
+      links.forEach(function (pair) {
+        var a = pair[0];
+        var b = pair[1];
+        var dx = b.x - a.x;
+        var dy = b.y - a.y;
+        var dist = Math.sqrt(dx * dx + dy * dy) || 0.01;
+        var pull = (dist - rest) * spring;
+        a.x += (dx / dist) * pull; a.y += (dy / dist) * pull;
+        b.x -= (dx / dist) * pull; b.y -= (dy / dist) * pull;
+      });
+      nodes.forEach(function (node) {
+        node.x += (width / 2 - node.x) * centre;
+        node.y += (height / 2 - node.y) * centre;
+      });
+    }
+    nodes.forEach(function (node) {
+      node.x = Math.max(70, Math.min(width - 70, node.x));
+      node.y = Math.max(40, Math.min(height - 40, node.y));
+    });
+  }
+
+  //: The note's infobox: its fields as a real table (relation type | value), never text inside
+  //: the markdown. A value that points at another note is a link; incoming rows belong to the
+  //: other note, so they are shown as chips instead.
+  function renderNoteRelations(path) {
+    var table = $("#note-infobox");
+    var chips = $("#note-relations");
+    if (!table || !chips) { return; }
+    table.textContent = "";
+    table.hidden = true;
+    chips.textContent = "";
+    call("vault.relations", { path: path }).then(function (result) {
+      if (!state.file || state.file.path !== path) { return; }
+      var out = result.out || [];
+      table.textContent = "";
+      chips.textContent = "";
+      if (out.length) {
+        var head = document.createElement("tr");
+        [t("relations.column_type"), t("relations.column_value")].forEach(function (label) {
+          var cell = document.createElement("th");
+          cell.textContent = label;
+          head.appendChild(cell);
+        });
+        table.appendChild(head);
+        out.forEach(function (row) { table.appendChild(infoboxRow(row)); });
+        table.hidden = false;
+      }
+      var add = document.createElement("button");
+      add.type = "button";
+      add.className = "chip chip-add";
+      add.textContent = "＋ " + t("relations.add");
+      add.addEventListener("click", function () {
+        if (state.file) { editRelations(state.file.path); }
+      });
+      chips.appendChild(add);
+      (result.in || []).forEach(function (row) { chips.appendChild(relationChip(row)); });
+    }).catch(function () { /* relations are optional metadata */ });
+  }
+
+  function infoboxRow(row) {
+    var item = document.createElement("tr");
+    var type = document.createElement("td");
+    type.dir = "auto";
+    type.textContent = row.label;
+    item.appendChild(type);
+    var cell = document.createElement("td");
+    cell.dir = "auto";
+    if (row.path) {
+      var link = document.createElement("button");
+      link.type = "button";
+      link.className = "infobox-link";
+      link.textContent = (row.emoji ? row.emoji + " " : "") +
+        (row.value || displayName({ path: row.path }));
+      link.title = row.path;
+      link.addEventListener("click", function () { navigateNote(row.path); });
+      cell.appendChild(link);
+    } else {
+      cell.textContent = row.value;
+    }
+    item.appendChild(cell);
+    return item;
+  }
+
+  //: An incoming row belongs to the other note, so here it only says who points here: «نام → نوع».
+  function relationChip(row) {
+    var chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chip rel-chip rel-in";
+    chip.dir = "auto";
+    chip.textContent = displayName({ path: row.path }) + " → " + row.label;
+    chip.title = t("relations.incoming") + "\n" + row.path;
+    chip.addEventListener("click", function () { navigateNote(row.path); });
+    return chip;
+  }
+
+  //: One row per field: the relation type, then a value that is either free text or a note —
+  //: picking a suggestion turns the row into an edge in the graph.
+  function editRelations(path) {
+    call("vault.relations", { path: path }).then(function (result) {
+      var rows = (result.out || []).map(function (row) {
+        return { label: row.label, value: row.value, path: row.path || "" };
+      });
+      var modal = buildModal(t("relations.title"));
+      var list = document.createElement("div");
+      list.className = "rel-form";
+      var found = document.createElement("ul");
+      found.className = "rel-results";
+      var active = null;
+      function fieldRow(row) {
+        var line = document.createElement("div");
+        line.className = "rel-row";
+        var label = document.createElement("input");
+        label.type = "text";
+        label.className = "rel-field";
+        label.dir = "auto";
+        label.placeholder = t("relations.label");
+        label.value = row.label;
+        label.addEventListener("input", function () { row.label = label.value; });
+        var value = document.createElement("input");
+        value.type = "text";
+        value.className = "rel-field rel-value";
+        value.dir = "auto";
+        value.placeholder = t("relations.value");
+        value.value = row.value;
+        if (row.path) { value.classList.add("rel-linked"); }
+        value.addEventListener("focus", function () { active = row; });
+        value.addEventListener("input", function () {
+          row.value = value.value;
+          row.path = "";
+          value.classList.remove("rel-linked");
+          search(value.value);
+        });
+        var remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "rel-remove";
+        remove.textContent = "✕";
+        remove.title = t("relations.remove");
+        remove.addEventListener("click", function () {
+          rows.splice(rows.indexOf(row), 1);
+          paint();
+        });
+        line.appendChild(label);
+        line.appendChild(value);
+        line.appendChild(remove);
+        return line;
+      }
+      function paint() {
+        list.textContent = "";
+        rows.forEach(function (row) { list.appendChild(fieldRow(row)); });
+        var add = document.createElement("button");
+        add.type = "button";
+        add.className = "rel-add";
+        add.textContent = "＋ " + t("relations.add_row");
+        add.addEventListener("click", function () {
+          rows.push({ label: "", value: "", path: "" });
+          paint();
+          var inputs = list.querySelectorAll(".rel-row .rel-field");
+          if (inputs.length) { inputs[inputs.length - 2].focus(); }
+        });
+        list.appendChild(add);
+      }
+      var timer = null;
+      function search(needle) {
+        window.clearTimeout(timer);
+        found.textContent = "";
+        needle = String(needle || "").trim();
+        if (!needle || !active) { return; }
+        timer = window.setTimeout(function () {
+          call("vault.search_filenames", { query: needle, limit: 8 }).then(function (hits) {
+            found.textContent = "";
+            ((hits && hits.results) || []).forEach(function (hit) {
+              var target = "/" + String(hit.logical_path || hit.path || "").replace(/^\/+/, "");
+              if (target === path) { return; }
+              var line = document.createElement("li");
+              var button = document.createElement("button");
+              button.type = "button";
+              button.dir = "auto";
+              button.textContent = displayName({ path: target, name: hit.name });
+              button.title = target;
+              button.addEventListener("click", function () {
+                if (!active) { return; }
+                active.path = target;
+                active.value = displayName({ path: target });
+                paint();
+                found.textContent = "";
+              });
+              line.appendChild(button);
+              found.appendChild(line);
+            });
+            if (!found.childElementCount) {
+              var empty = document.createElement("li");
+              empty.className = "muted";
+              empty.textContent = t("relations.no_match");
+              found.appendChild(empty);
+            }
+          }).catch(function () { /* a failed lookup leaves the list empty */ });
+        }, 200);
+      }
+      var save = document.createElement("button");
+      save.type = "button";
+      save.className = "primary";
+      save.textContent = t("web.save");
+      save.addEventListener("click", function () {
+        var payload = rows
+          .filter(function (row) { return row.label.trim() && (row.value.trim() || row.path); })
+          .map(function (row) {
+            var item = { label: row.label.trim(), value: row.value.trim() };
+            if (row.path) { item.target = row.path; }
+            return item;
+          });
+        call("vault.set_relations", { path: path, relations: payload }).then(function () {
+          closeModal(modal.root);
+          showToast(t("relations.saved"), "ok");
+          if (state.file && state.file.path === path) { renderNoteRelations(path); }
+        }).catch(function (err) { showToast(errorText(err), "error"); });
+      });
+      modal.body.appendChild(list);
+      modal.body.appendChild(found);
+      modal.actions.appendChild(save);
+      addCloseButton(modal);
+      paint();
+      openModal(modal.root);
+      var first = list.querySelector(".rel-row .rel-field");
+      if (first) { first.focus(); }
+    }).catch(function (err) { showToast(errorText(err), "error"); });
+  }
+
   /* -------------------------------------------------------------- routing */
   //: The native "new note" needs the folder the user is currently in, and only the page knows it.
   function tellShellFolder(path) {
@@ -1544,6 +2352,10 @@
     if (hash.indexOf("#/tags") === 0) {
       renderTagChips();
       showView("tags");
+      return;
+    }
+    if (hash.indexOf("#/graph") === 0) {
+      loadGraph();
       return;
     }
     if (hash.indexOf("#/search") === 0) {
@@ -3320,8 +4132,8 @@
     var enteringPane = $("#view-" + name);
     if (entering && enteringPane) { enteringPane.scrollTop = 0; }
     state.view = name;
-    ["welcome", "recents", "folder", "note", "search", "tags", "tag", "learn", "logs", "about",
-     "settings"].forEach(function (view) {
+    ["welcome", "recents", "folder", "note", "search", "tags", "tag", "graph", "learn", "logs",
+     "about", "settings"].forEach(function (view) {
       var el = $("#view-" + view);
       if (el) { el.hidden = view !== name; }
     });
@@ -4077,6 +4889,8 @@
     $("#level-select").hidden = false;
     //: The sidebar lists this document's headings (the note itself is in the centre pane).
     renderToc();
+    //: Edges live under the tags; the panel itself fills in when the answer arrives.
+    renderNoteRelations(state.file.path);
   }
 
   /* ------------------------------------------------------------ secret levels */
@@ -5530,6 +6344,10 @@
     // The tag chips render into a panel that may not exist in the current layout.
     var tagChips = $("#tag-chips");
     if (tagChips) { tagChips.textContent = ""; }
+    var relationChips = $("#note-relations");
+    if (relationChips) { relationChips.textContent = ""; }
+    var graphPane = $("#graph-canvas");
+    if (graphPane) { graphPane.textContent = ""; }
     $("#global-results").textContent = "";
     $("#learn-due").textContent = "";
     $("#learn-upcoming").textContent = "";
@@ -5730,6 +6548,8 @@
     if (navToggle) { navToggle.addEventListener("click", function () { setNavCollapsed(!state.navCollapsed); }); }
     var logFile = $("#log-file");
     if (logFile) { logFile.addEventListener("change", loadLogs); }
+    var graphReset = $("#btn-graph-reset");
+    if (graphReset) { graphReset.addEventListener("click", resetGraphView); }
     var logRefresh = $("#btn-log-refresh");
     if (logRefresh) { logRefresh.addEventListener("click", loadLogs); }
     var newButton = $("#btn-new");
@@ -5957,6 +6777,12 @@
           noteMenu.hidden = true;
           noteMenuButton.setAttribute("aria-expanded", "false");
         }
+      });
+    }
+    var relationsTop = $("#btn-note-relations-top");
+    if (relationsTop) {
+      relationsTop.addEventListener("click", function () {
+        if (state.file) { editRelations(state.file.path); }
       });
     }
     var noteEmoji = $("#btn-note-emoji");

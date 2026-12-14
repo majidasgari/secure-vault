@@ -53,6 +53,7 @@ MUTATING_METHODS = frozenset(
         "vault.file_ops",
         "vault.set_sensitivity",
         "vault.set_tags",
+        "vault.set_relations",
         "vault.set_emoji",
         "vault.learning_start",
         "vault.learning_seen",

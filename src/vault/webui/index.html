@@ -172,6 +172,10 @@
             <span data-i18n="web.tags_heading"></span>
             <span id="tags-tab-count" class="nav-count" hidden></span>
           </button>
+          <button type="button" class="nav-item" data-nav="graph">
+            <span class="nav-ic" data-icon="graph" aria-hidden="true"></span>
+            <span data-i18n="graph.title"></span>
+          </button>
           <button type="button" class="nav-item" data-nav="search">
             <span class="nav-ic" data-icon="search" aria-hidden="true"></span>
             <span data-i18n="web.search"></span>
@@ -370,6 +374,10 @@
                 <span class="menu-icon" aria-hidden="true">🖨️</span>
                 <span data-i18n="web.print"></span>
               </button>
+              <button id="btn-note-relations-top" type="button">
+                <span class="menu-icon" aria-hidden="true">🔗</span>
+                <span data-i18n="relations.title"></span>
+              </button>
               <button id="btn-note-emoji" type="button">
                 <span class="menu-icon" aria-hidden="true">🎨</span>
                 <span data-i18n="menu.emoji"></span>
@@ -416,8 +424,23 @@
           <p id="note-meta" class="meta-line"></p>
           <p id="file-note-print" dir="auto" hidden></p>
           <div id="note-tags" class="chips"></div>
+          <table id="note-infobox" class="infobox" hidden></table>
+          <div id="note-relations" class="chips relations"></div>
           <a id="note-source" class="source-link" target="_blank" rel="noopener noreferrer" hidden></a>
           <article id="note-body" class="preview" dir="auto"></article>
+        </div>
+
+        <div id="view-graph" class="view-pane" hidden>
+          <div class="view-head">
+            <nav class="breadcrumbs"><span class="crumb current" data-i18n="graph.title"></span></nav>
+            <span id="graph-count" class="meta"></span>
+            <button id="btn-graph-reset" type="button" class="graph-reset" data-i18n="graph.reset"></button>
+          </div>
+          <p class="muted small" data-i18n="graph.hint"></p>
+          <p id="graph-empty" class="muted" data-i18n="graph.empty" hidden></p>
+          <div id="graph-canvas" class="graph-canvas">
+            <div id="graph-info" class="graph-info" hidden></div>
+          </div>
         </div>
 
         <div id="view-tag" class="view-pane" hidden>

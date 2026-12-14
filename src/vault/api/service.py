@@ -1272,6 +1272,103 @@ class Service:
             "results": [self._entry(row) for row in rows],
         }
 
+    def _h_set_relations(self, params: dict, role: str, session_id: str) -> dict:
+        """Replace the outgoing relations of a note (label + target note path)."""
+        logical = normalize_vault_path(self._text(self._require(params, "path"), param="path"))
+        relations = self._require(params, "relations")
+        if not isinstance(relations, list):
+            raise BadRequest("param_must_be_list", details={"param": "relations"})
+        result = self.session.set_relations(logical, relations, source=role)
+        return self._relations_payload(result)
+
+    def _h_relations(self, params: dict, role: str, session_id: str) -> dict:
+        """Return the edges of one note in both directions (metadata only)."""
+        logical = normalize_vault_path(self._text(self._require(params, "path"), param="path"))
+        return self._relations_payload(self.session.relations(logical, source=role))
+
+    def _h_graph(self, params: dict, role: str, session_id: str) -> dict:
+        """Return notes with at least one relation and their edges, optionally incremental."""
+        raw_limit = params.get("limit")
+        limit = int(raw_limit) if raw_limit is not None else None
+        if limit is not None and limit <= 0:
+            raise BadRequest("invalid_param", details={"param": "limit"})
+        raw_seeds = params.get("seeds")
+        if raw_seeds is not None and not isinstance(raw_seeds, list):
+            raise BadRequest("param_must_be_list", details={"param": "seeds"})
+        raw_exclude = params.get("exclude")
+        if raw_exclude is not None and not isinstance(raw_exclude, list):
+            raise BadRequest("param_must_be_list", details={"param": "exclude"})
+        seeds = [normalize_vault_path(str(p)) for p in raw_seeds] if raw_seeds is not None else None
+        exclude = (
+            [normalize_vault_path(str(p)) for p in raw_exclude]
+            if raw_exclude is not None
+            else None
+        )
+        result = self.session.graph(limit=limit, seeds=seeds, exclude=exclude, source=role)
+        return {
+            "nodes": [
+                {
+                    "path": _api_path(str(node["path"])),
+                    "name": str(node["name"]),
+                    "emoji": node.get("emoji"),
+                    "degree": int(node.get("degree", 0)),
+                }
+                for node in result.get("nodes", [])
+            ],
+            "edges": [
+                {
+                    "from": _api_path(str(edge["from"])),
+                    "to": _api_path(str(edge["to"])),
+                    "label": str(edge["label"]),
+                }
+                for edge in result.get("edges", [])
+            ],
+            "total_nodes": int(result.get("total_nodes", len(result.get("nodes", [])))),
+            "total_edges": int(result.get("total_edges", len(result.get("edges", [])))),
+            "has_more": bool(result.get("has_more", False)),
+        }
+
+    def _relations_payload(self, result: dict) -> dict:
+        """Shape a note's two field lists into the documented api paths."""
+        return {
+            "path": _api_path(str(result["path"])),
+            "out": [self._field_payload(item) for item in result.get("out", [])],
+            "in": [self._field_payload(item) for item in result.get("in", [])],
+        }
+
+    @staticmethod
+    def _field_payload(item: dict) -> dict:
+        """One infobox row: its type, its text value and/or the note it points at."""
+        path = str(item.get("path") or "")
+        return {
+            "label": str(item["label"]),
+            "value": str(item.get("value") or ""),
+            "path": _api_path(path) if path else "",
+            "name": path.rsplit("/", 1)[-1] if path else "",
+            "emoji": item.get("emoji"),
+            "sensitivity": item.get("sensitivity") or "normal",
+        }
+
+    def _h_search_entities(self, params: dict, role: str, session_id: str) -> dict:
+        """Find notes by name or by any field; each hit carries its infobox rows (metadata)."""
+        query = self._text(self._require(params, "query"), param="query")
+        result = self.session.search_entities(
+            query, limit=int(params.get("limit", 20)), source=role
+        )
+        return {
+            "query": result["query"],
+            "count": result["count"],
+            "results": [
+                {
+                    "path": _api_path(str(hit["path"])),
+                    "name": str(hit["name"]),
+                    "emoji": hit.get("emoji"),
+                    "fields": [self._field_payload(field) for field in hit.get("fields", [])],
+                }
+                for hit in result.get("results", [])
+            ],
+        }
+
     # ------------------------------------------------------------------- routing
     _ROUTES: dict[str, tuple[Any, frozenset[str]]] = {
         "vault.status": (_h_status, _BOTH),
@@ -1344,6 +1441,10 @@ class Service:
         "vault.tree": (_h_tree, _UI_ONLY),
         "vault.all_tags": (_h_all_tags, _BOTH),
         "vault.files_by_tag": (_h_files_by_tag, _BOTH),
+        "vault.set_relations": (_h_set_relations, _BOTH),
+        "vault.relations": (_h_relations, _BOTH),
+        "vault.graph": (_h_graph, _BOTH),
+        "vault.search_entities": (_h_search_entities, _BOTH),
         # Browser autofill: reachable only with the browser token (role ``browser``), never by
         # the web UI or an agent — see ``api/browser.py`` for what each one may return. The two
         # ``browser_save*`` entries are the bridge's whole write surface: a verdict without a

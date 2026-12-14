@@ -1697,6 +1697,93 @@ class VaultSession:
         )
         return row
 
+    def set_relations(
+        self, path: str, relations: list[dict[str, Any]], *, source: str = SOURCE_UI
+    ) -> dict[str, Any]:
+        """Replace a note's fields (its infobox rows and its graph edges) and return them.
+
+        A row is ``{"label": "همکار", "target": "/گراف دانش/افراد/x.md"}`` (an edge) or
+        ``{"label": "متولد", "value": "۱۳۶۰"}`` (plain text). ``target`` must be an existing
+        file, so a typo is an error instead of an edge nobody sees.
+        """
+        logical = normalize_vault_path(path)
+        self._require_unlocked()
+        self._require_writable("set_relations")
+        idx = self._require_index()
+        idx.require_file(logical)
+        cleaned: list[dict[str, str]] = []
+        for rel in relations:
+            if not isinstance(rel, dict):
+                raise BadRequest("param_must_be_object", details={"param": "relations"})
+            label = str(rel.get("label") or "").strip()
+            value = str(rel.get("value") or "").strip()
+            raw_target = str(rel.get("target") or "").strip()
+            if not label:
+                raise BadRequest("missing_param", details={"param": "relations[].label"})
+            if not raw_target and not value:
+                raise BadRequest("missing_param", details={"param": "relations[].value"})
+            target = ""
+            if raw_target:
+                target = normalize_vault_path(raw_target)
+                row = idx.get_file(target)
+                if row is None or int(row["is_dir"]):
+                    raise BadRequest("target_not_found", details={"target": target})
+            cleaned.append({"label": label, "target": target, "value": value})
+        base_rev = journal_mod.current_rev(idx, logical)
+        idx.set_relations(logical, cleaned)
+        self._journal_op("rel", logical, base_rev=base_rev, relations=cleaned)
+        self.flush()
+        self._log(source=source, tool="set_relations", target_path=logical, outcome="allow")
+        self._emit_activity(
+            kind="write",
+            tool="set_relations",
+            path=logical,
+            sensitivity=str(idx.require_file(logical)["sensitivity"]),
+            outcome="allow",
+        )
+        return self.relations(logical, source=source)
+
+    def relations(self, path: str, *, source: str = SOURCE_UI) -> dict[str, Any]:
+        """Return the edges of one note in both directions (metadata only; works while locked)."""
+        logical = normalize_vault_path(path)
+        result = self._require_index().relations_of(logical)
+        self._log(source=source, tool="relations", target_path=logical, outcome="allow")
+        return result
+
+    def graph(
+        self,
+        *,
+        limit: int | None = None,
+        seeds: list[str] | None = None,
+        exclude: list[str] | None = None,
+        source: str = SOURCE_UI,
+    ) -> dict[str, Any]:
+        """Return notes that take part in a relation and their connecting edges (metadata only)."""
+        norm_limit = max(1, int(limit)) if limit is not None else None
+        norm_seeds = [normalize_vault_path(p) for p in seeds] if seeds is not None else None
+        norm_exclude = [normalize_vault_path(p) for p in exclude] if exclude is not None else None
+        result = self._require_index().graph(
+            limit=norm_limit, seeds=norm_seeds, exclude=norm_exclude
+        )
+        self._log(source=source, tool="graph", outcome="allow")
+        return result
+
+    def search_entities(
+        self, query: str, *, limit: int = 20, source: str = SOURCE_UI
+    ) -> dict[str, Any]:
+        """Find entities (notes with fields) by name or by any field; metadata only."""
+        needle = str(query or "").strip()
+        if not needle:
+            raise BadRequest("missing_param", details={"param": "query"})
+        results = self._require_index().search_entities(needle, limit=max(1, int(limit)))
+        self._log(
+            source=source,
+            tool="search_entities",
+            outcome="allow",
+            details=f"q={needle}",
+        )
+        return {"query": needle, "count": len(results), "results": results}
+
     def set_emoji(
         self, path: str, emoji: str | None, *, source: str = SOURCE_UI
     ) -> dict[str, Any]:
