@@ -1,0 +1,17 @@
+{
+  "name": "secure-vault-cytoscape-graph",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Build source for the vendored Cytoscape.js + fcose graph engine used by the Secure Vault web UI.",
+  "scripts": {
+    "build": "vite build"
+  },
+  "dependencies": {
+    "cytoscape": "^3.30.4",
+    "cytoscape-fcose": "^2.2.0"
+  },
+  "devDependencies": {
+    "vite": "^7.3.6"
+  }
+}

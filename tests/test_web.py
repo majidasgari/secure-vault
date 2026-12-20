@@ -1025,7 +1025,7 @@ class PreviewSpaTest(unittest.TestCase):
         #: Two exits: «ذخیره» stays in the editor, «ذخیره و بازگشت» writes and lands on the
         #: folder the file lives in, so the next note is one click away.
         self.assertIn('id="btn-save-back"', self.html)
-        self.assertIn('data-i18n="web.save_back"', self.html)
+        self.assertIn('data-i18n-title="web.save_back"', self.html)
         self.assertIn("saveFile(true)", self.js)
         self.assertIn("saveFile(false)", self.js)
         body = _spa_function(self.js, "saveFile")
@@ -1143,8 +1143,9 @@ class PreviewSpaTest(unittest.TestCase):
         self.assertIn("bindDragSelect()", self.js)
 
     def test_the_note_menu_has_icons(self) -> None:
-        for icon in ("🎓", "✏️", "🕘", "📄", "⬇️", "🖨️", "🎨", "✒️", "🗑"):
-            self.assertIn(icon, self.html)
+        menu_html = self.html.split('id="note-menu"')[1].split('id="view-edit"')[0]
+        for icon in ("learn", "edit", "history", "raw", "download", "print", "link", "palette", "rename", "trash"):
+            self.assertIn(f'data-icon="{icon}"', menu_html)
         self.assertIn(".menu-icon", self.css)
         #: The edit entry was white-on-white: it is a plain row now.
         self.assertIn(".note-menu button.primary { background: transparent", self.css)
@@ -2202,7 +2203,7 @@ class GraphIncrementalTest(_WebTestCase):
 
 
 class GraphIncrementalSpaTest(unittest.TestCase):
-    """The SPA's incremental graph loading: initial top-50 and zoom-in seed expansion."""
+    """The SPA's Cytoscape.js knowledge graph: offline bundle, full-graph fetch, filters, local view."""
 
     def setUp(self) -> None:
         self.js = (WEBUI_DIR / "app.js").read_text(encoding="utf-8")
@@ -2220,20 +2221,60 @@ class GraphIncrementalSpaTest(unittest.TestCase):
                     return self.js[start : offset + 1]
         raise AssertionError(f"unbalanced braces in {name}")
 
-    def test_initial_load_requests_top_50(self) -> None:
-        self.assertIn("var GRAPH_BATCH_SIZE = 50;", self.js)
+    def test_loads_cytoscape_bundle_and_fetches_full_graph(self) -> None:
+        self.assertIn('var GRAPH_MODULE = "/static/vendor/cytoscape-graph.js";', self.js)
         load = self._function("loadGraph")
-        self.assertIn("limit: GRAPH_BATCH_SIZE", load)
+        self.assertIn("ensureGraphEngine()", load)
+        self.assertIn('call("vault.graph", {})', load)
 
-    def test_zoom_in_schedules_seed_expansion(self) -> None:
-        zoom = self._function("graphZoom")
-        self.assertIn("ev.deltaY < 0", zoom)
-        self.assertIn("scheduleGraphExpand()", zoom)
-        expand = self._function("expandGraphInView")
-        self.assertIn("graphNodesInView()", expand)
-        self.assertIn("seeds: seeds", expand)
-        self.assertIn("exclude: exclude", expand)
-        self.assertIn("mergeGraphBatch(", expand)
+    def test_edge_labels_hidden_until_highlight_or_toggle(self) -> None:
+        style_fn = self._function("buildGraphStyle")
+        self.assertIn('"label": ""', style_fn)
+        self.assertIn("edge.show-label, edge.highlighted", style_fn)
+        self.assertIn('"curve-style": "bezier"', style_fn)
+
+    def test_filters_and_local_graph_exist(self) -> None:
+        filters = self._function("applyGraphFilters")
+        self.assertIn("filtered-out", filters)
+        self.assertIn("graphView.localRoot", filters)
+        local_fn = self._function("focusLocalGraph")
+        self.assertIn("graphView.localRoot = path", local_fn)
+        self.assertIn("applyGraphFilters()", local_fn)
+
+    def test_entity_type_and_folder_color(self) -> None:
+        self.assertIn("GRAPH_PALETTE", self.js)
+        render_fn = self._function("renderGraph")
+        self.assertIn("graphFolderColor(", render_fn)
+        info_fn = self._function("renderGraphInfo")
+        self.assertIn("graph-info__type", info_fn)
+        self.assertIn("focusLocalGraph(", info_fn)
+
+
+class AppearanceThemeSpaTest(unittest.TestCase):
+    """Header appearance popover, curated theme presets, accent colors, and i18n parity."""
+
+    def setUp(self) -> None:
+        self.html = (WEBUI_DIR / "index.html").read_text(encoding="utf-8")
+        self.js = (WEBUI_DIR / "app.js").read_text(encoding="utf-8")
+
+    def test_header_carries_appearance_popover_and_title(self) -> None:
+        head = self.html.split('class="app-header"')[1].split("</header>")[0]
+        for marker in ('id="header-title"', 'id="btn-appearance"', 'id="appearance-menu"',
+                       'id="btn-theme"', 'id="btn-settings"', 'id="win-controls"'):
+            self.assertIn(marker, head)
+
+    def test_presets_and_accents_wired_in_spa(self) -> None:
+        for marker in ("THEME_PRESETS", "ACCENT_COLORS", "function setThemePreset(",
+                       "function setAccent(", "function renderAppearanceMenu("):
+            self.assertIn(marker, self.js)
+        self.assertNotIn("localStorage.setItem(TOKEN_KEY", self.js)
+        self.assertNotIn("localStorage.setItem(LANG_KEY", self.js)
+
+    def test_i18n_keys_match_exactly(self) -> None:
+        fa = json.loads((REPO_ROOT / "i18n" / "fa.json").read_text(encoding="utf-8"))
+        en = json.loads((REPO_ROOT / "i18n" / "en.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(fa.keys()), set(en.keys()))
+
 
 
 

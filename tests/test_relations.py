@@ -137,6 +137,7 @@ class IndexRelationsTest(unittest.TestCase):
 
         initial = self.index.graph(limit=2)
         self.assertEqual([n["path"] for n in initial["nodes"]], ["graph/a.md", "graph/b.md"])
+        self.assertTrue(all(n["type"] == "graph" for n in initial["nodes"]))
         self.assertEqual(initial["total_nodes"], 7)
         self.assertEqual(initial["total_edges"], 7)
         self.assertTrue(initial["has_more"])

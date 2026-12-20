@@ -82,6 +82,8 @@
     applying = true;
     try {
       if (state.theme) { document.documentElement.setAttribute("data-theme", state.theme); }
+      if (state.preset) { document.documentElement.setAttribute("data-preset", state.preset); }
+      if (state.accent) { document.documentElement.setAttribute("data-accent", state.accent); }
       if (state.font) { document.documentElement.style.setProperty("--font-ui", state.font); }
       applyStrings();
 

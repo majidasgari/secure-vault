@@ -943,10 +943,13 @@ class Index:
             dst = str(row["target"])
             for path, emoji in ((src, row["source_emoji"]), (dst, row["target_emoji"])):
                 if path not in all_nodes:
+                    folder = path.rsplit("/", 1)[0] if "/" in path else ""
+                    entity_type = folder.rsplit("/", 1)[-1] if folder else ""
                     all_nodes[path] = {
                         "path": path,
                         "name": path.rsplit("/", 1)[-1],
                         "emoji": emoji,
+                        "type": entity_type,
                     }
                     degree[path] = 0
                     adj[path] = set()

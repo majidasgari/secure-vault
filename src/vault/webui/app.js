@@ -9,6 +9,26 @@
   var TOKEN_KEY = "vault_token";
   var LANG_KEY = "vault_lang";
   var THEME_KEY = "vault_theme";
+  var PRESET_KEY = "vault_theme_preset";
+  var ACCENT_KEY = "vault_accent";
+
+  var THEME_PRESETS = [
+    { id: "obsidian", key: "appearance.preset_obsidian", dark: "#171a21", light: "#f6f7f9" },
+    { id: "midnight", key: "appearance.preset_midnight", dark: "#121829", light: "#f3f6fc" },
+    { id: "paper", key: "appearance.preset_paper", dark: "#1f1c19", light: "#f7f4ee" },
+    { id: "forest", key: "appearance.preset_forest", dark: "#151f1c", light: "#f3f7f5" },
+    { id: "nord", key: "appearance.preset_nord", dark: "#2b313e", light: "#f0f3f8" }
+  ];
+
+  var ACCENT_COLORS = [
+    { id: "cobalt", key: "appearance.accent_cobalt", hex: "#3b82f6" },
+    { id: "indigo", key: "appearance.accent_indigo", hex: "#6366f1" },
+    { id: "violet", key: "appearance.accent_violet", hex: "#8b5cf6" },
+    { id: "emerald", key: "appearance.accent_emerald", hex: "#10b981" },
+    { id: "teal", key: "appearance.accent_teal", hex: "#14b8a6" },
+    { id: "amber", key: "appearance.accent_amber", hex: "#f59e0b" },
+    { id: "rose", key: "appearance.accent_rose", hex: "#f43f5e" }
+  ];
   //: Calendar and preview are client preferences (like the theme), so they survive a restart.
   var CALENDAR_KEY = "vault_calendar";
   var PREVIEW_KEY = "vault_preview";
@@ -36,6 +56,8 @@
     token: "",
     lang: "fa",
     theme: "dark",
+    preset: "obsidian",
+    accent: "cobalt",
     catalogue: {},
     session: null,
     sync: null,
@@ -47,6 +69,9 @@
     dirty: false,
     preview: false,
     searchKind: "filenames",
+    searchOnlySecret: false,
+    searchTimer: null,
+    searchSeq: 0,
     logOffset: 0,
     logEntries: [],
     activity: [],
@@ -113,9 +138,24 @@
     key: '<circle cx="8.2" cy="15" r="3.6"/><path d="M10.8 12.5L20 3.4M16.6 6.8l2.4 2.4M18.6 4.8l2.4 2.4"/>',
     card: '<rect class="f" x="3.4" y="6" width="17.2" height="12" rx="2.4"/><path d="M3.4 10.2h17.2M7 14.6h3.2"/>',
     theme: '<circle cx="12" cy="12" r="4"/><path d="M12 2.8v2M12 19.2v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M2.8 12h2M19.2 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/>',
+    palette: '<path class="f" d="M12 3a9 9 0 1 0 0 18h1.2a2.3 2.3 0 0 0 1.6-3.9 2.2 2.2 0 0 1 1.6-3.7H18a3 3 0 0 0 3-3A7.4 7.4 0 0 0 12 3z"/><circle cx="7.5" cy="10.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="14.5" cy="7.5" r="1"/>',
     plus: '<path d="M12 5.2v13.6M5.2 12h13.6"/>',
     menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
-    panel: '<rect x="3.6" y="4.6" width="16.8" height="14.8" rx="2.2"/><path d="M15 4.6v14.8"/>'
+    panel: '<rect x="3.6" y="4.6" width="16.8" height="14.8" rx="2.2"/><path d="M15 4.6v14.8"/>',
+    edit: '<path class="f" d="M4.5 16.4V19.5h3.1l9.9-9.9-3.1-3.1z"/><path d="M13.2 7.7l3.1 3.1M15.6 5.3l1.7-1.7a1.5 1.5 0 0 1 2.1 0l1 1a1.5 1.5 0 0 1 0 2.1l-1.7 1.7"/>',
+    history: '<path d="M3.8 12a8.2 8.2 0 1 0 2.4-5.8L3.8 8.6"/><path d="M3.8 4.4v4.2h4.2M12 7.6v4.6l3 1.8"/>',
+    raw: '<path d="M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5M13.5 5.5l-3 13"/>',
+    download: '<path d="M12 4.2v11.2M7.8 11.4L12 15.6l4.2-4.2M4.5 19.2h15"/>',
+    print: '<path d="M7 8V4.2h10V8"/><rect class="f" x="4" y="8" width="16" height="8" rx="2"/><path d="M7 13.6h10v6.2H7z"/>',
+    link: '<path d="M10.2 13.8a4.2 4.2 0 0 0 5.9 0l2.4-2.4a4.2 4.2 0 0 0-5.9-5.9l-1.3 1.3"/><path d="M13.8 10.2a4.2 4.2 0 0 0-5.9 0l-2.4 2.4a4.2 4.2 0 0 0 5.9 5.9l1.3-1.3"/>',
+    rename: '<path d="M4.5 19.5h15"/><path class="f" d="M6.5 15.8l8.8-8.8 2.7 2.7-8.8 8.8H6.5z"/>',
+    trash: '<path d="M4.6 6.8h14.8M9.4 6.8V4.6h5.2v2.2"/><path class="f" d="M6.6 6.8l.9 12.2a1.6 1.6 0 0 0 1.6 1.4h5.8a1.6 1.6 0 0 0 1.6-1.4l.9-12.2"/><path d="M10.2 10.6v5.8M13.8 10.6v5.8"/>',
+    visual: '<rect class="f" x="3.5" y="4.5" width="17" height="15" rx="2.4"/><path d="M7.5 9.5h9M7.5 13h6"/>',
+    eye: '<path class="f" d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/>',
+    close: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+    save: '<path class="f" d="M5 4.2h11l3.8 3.8V19a1.4 1.4 0 0 1-1.4 1.4H5.6A1.4 1.4 0 0 1 4.2 19V5.6A1.4 1.4 0 0 1 5.6 4.2Z"/><path d="M8 4.2v4.6h7V4.2M8 20.4v-6.2h8v6.2"/>',
+    check: '<path d="M5 12.6l4.6 4.6L19.2 7.6"/>',
+    pin: '<path class="f" d="M9 4.5h6l-1 5 2.5 2.5v1.5H7.5V12L10 9.5z"/><path d="M12 13.5v6.5"/>'
   };
 
   //: The icon set is a client preference like the theme (localStorage), switched in Settings.
@@ -132,6 +172,18 @@
   function iconSetPreference() {
     try { return applyIconSet(localStorage.getItem(ICON_SET_KEY) || "line"); }
     catch (e) { return applyIconSet("line"); }
+  }
+
+  function makeIcon(name) {
+    var slot = document.createElement("span");
+    slot.className = "nav-ic";
+    slot.setAttribute("data-icon", name);
+    slot.setAttribute("aria-hidden", "true");
+    var body = ICONS[name];
+    if (body) {
+      slot.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + body + "</svg>";
+    }
+    return slot;
   }
 
   function paintIcons() {
@@ -174,6 +226,7 @@
     });
     document.title = t("web.title");
     syncNavTitles();
+    renderAppearanceMenu();
   }
 
   /* The desktop shell's window buttons (shell.js) swap their title on maximize. */
@@ -185,8 +238,71 @@
     document.documentElement.dir = rtl ? "rtl" : "ltr";
   }
 
+  function validPreset(name) {
+    return THEME_PRESETS.some(function (p) { return p.id === name; }) ? name : "obsidian";
+  }
+
+  function validAccent(name) {
+    return ACCENT_COLORS.some(function (a) { return a.id === name; }) ? name : "cobalt";
+  }
+
+  function syncAppearanceActive() {
+    $$(".appearance-mode-btn").forEach(function (btn) {
+      btn.classList.toggle("is-active", btn.getAttribute("data-mode") === state.theme);
+    });
+    $$("#appearance-presets .appearance-preset-btn").forEach(function (btn) {
+      btn.classList.toggle("is-active", btn.getAttribute("data-preset") === state.preset);
+    });
+    $$("#appearance-accents .appearance-accent-btn").forEach(function (btn) {
+      btn.classList.toggle("is-active", btn.getAttribute("data-accent") === state.accent);
+    });
+  }
+
+  function renderAppearanceMenu() {
+    var presetsBox = $("#appearance-presets");
+    if (presetsBox) {
+      presetsBox.textContent = "";
+      THEME_PRESETS.forEach(function (p) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "appearance-preset-btn";
+        btn.setAttribute("data-preset", p.id);
+        var sw = document.createElement("span");
+        sw.className = "appearance-preset-swatch";
+        sw.style.background = "linear-gradient(135deg, " + p.dark + " 50%, " + p.light + " 50%)";
+        btn.appendChild(sw);
+        var lbl = document.createElement("span");
+        lbl.textContent = t(p.key);
+        btn.appendChild(lbl);
+        btn.addEventListener("click", function () { setThemePreset(p.id); });
+        presetsBox.appendChild(btn);
+      });
+    }
+    var accentsBox = $("#appearance-accents");
+    if (accentsBox) {
+      accentsBox.textContent = "";
+      ACCENT_COLORS.forEach(function (a) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "appearance-accent-btn";
+        btn.setAttribute("data-accent", a.id);
+        btn.title = t(a.key);
+        btn.setAttribute("aria-label", t(a.key));
+        btn.style.background = a.hex;
+        btn.addEventListener("click", function () { setAccent(a.id); });
+        accentsBox.appendChild(btn);
+      });
+    }
+    syncAppearanceActive();
+  }
+
   function applyTheme() {
-    document.documentElement.setAttribute("data-theme", state.theme);
+    var root = document.documentElement;
+    root.setAttribute("data-theme", state.theme);
+    root.setAttribute("data-preset", validPreset(state.preset));
+    root.setAttribute("data-accent", validAccent(state.accent));
+    syncAppearanceActive();
+    if (graphView && graphView.cy) { graphView.cy.style(buildGraphStyle()); }
   }
 
   function setLanguage(lang) {
@@ -206,8 +322,8 @@
     });
   }
 
-  function toggleTheme() {
-    state.theme = state.theme === "dark" ? "light" : "dark";
+  function setThemeMode(mode) {
+    state.theme = mode === "light" ? "light" : "dark";
     //: Appearance is a client preference, not vault data, and he picks it once per machine: store
     //: it where it survives a restart. The session token stays in sessionStorage on purpose.
     try { localStorage.setItem(THEME_KEY, state.theme); } catch (e) { /* ignore */ }
@@ -216,6 +332,28 @@
       // The native chrome (menus, dialogs, the window background) follows the same choice.
       window.vaultShell.native("theme", { theme: state.theme });
     }
+  }
+
+  function setThemePreset(preset) {
+    state.preset = validPreset(preset);
+    try { localStorage.setItem(PRESET_KEY, state.preset); } catch (e) { /* ignore */ }
+    applyTheme();
+    if (window.__VAULT_SHELL__ && window.vaultShell) {
+      window.vaultShell.native("appearance", { preset: state.preset, accent: state.accent });
+    }
+  }
+
+  function setAccent(accent) {
+    state.accent = validAccent(accent);
+    try { localStorage.setItem(ACCENT_KEY, state.accent); } catch (e) { /* ignore */ }
+    applyTheme();
+    if (window.__VAULT_SHELL__ && window.vaultShell) {
+      window.vaultShell.native("appearance", { preset: state.preset, accent: state.accent });
+    }
+  }
+
+  function toggleTheme() {
+    setThemeMode(state.theme === "dark" ? "light" : "dark");
   }
 
   function loadCatalogue() {
@@ -772,26 +910,35 @@
     list.textContent = "";
     if (!state.spotlight.items.length) {
       var none = document.createElement("li");
-      none.className = "muted small";
+      none.className = "spotlight-empty muted small";
       none.textContent = t("spotlight.no_results");
       list.appendChild(none);
       return;
     }
     state.spotlight.items.forEach(function (hit, index) {
-      var path = hit.logical_path || hit.path || "";
+      var rawPath = String(hit.logical_path || hit.path || "");
+      var path = "/" + rawPath.replace(/^\/+/, "");
+      var parts = path.split("/");
+      parts.pop();
+      var folderPath = parts.join("/") || "/";
       var li = document.createElement("li");
       li.className = index === state.spotlight.index ? "active" : "";
+      var row = document.createElement("div");
+      row.className = "spotlight-name-row";
+      var emoji = emojiSpan(hit);
+      if (emoji) { row.appendChild(emoji); }
       var name = document.createElement("span");
       name.className = "spotlight-name";
       name.dir = "auto";
       name.textContent = displayName({ path: path, name: hit.name });
+      row.appendChild(name);
       var where = document.createElement("span");
       where.className = "spotlight-path";
       where.dir = "auto";
-      where.textContent = path;
-      li.appendChild(name);
+      where.textContent = folderPath;
+      li.appendChild(row);
       li.appendChild(where);
-      li.addEventListener("click", function () { closeSpotlight(); navigateNote("/" + path.replace(/^\/+/, "")); });
+      li.addEventListener("click", function () { closeSpotlight(); navigateNote(path); });
       list.appendChild(li);
     });
     var active = list.querySelector("li.active");
@@ -1016,23 +1163,30 @@
     var active = view;
     if (view === "folder" || view === "note" || view === "edit") { active = "folders"; }
     if (view === "tag") { active = "tags"; }
+    var activeLabel = "";
     $$(".nav-item").forEach(function (item) {
       var on = item.getAttribute("data-nav") === active;
       item.classList.toggle("active", on);
-      if (on) { item.setAttribute("aria-current", "page"); }
+      if (on) {
+        item.setAttribute("aria-current", "page");
+        var lbl = item.querySelector("span:not(.nav-ic):not(.nav-count)");
+        if (lbl) { activeLabel = lbl.textContent || ""; }
+      }
       else { item.removeAttribute("aria-current"); }
     });
+    var headerTitle = $("#header-title");
+    if (headerTitle) { headerTitle.textContent = activeLabel || t("web.title"); }
   }
 
-  //: The dropdowns (the note's actions and the header "new" menu) behave the same: one open
-  //: at a time, closed by a click elsewhere or Escape.
+  //: The dropdowns (the note's actions, the header "new" menu, and appearance) behave the same:
+  //: one open at a time, closed by a click elsewhere or Escape.
   function closeMenus() {
-    ["#new-menu", "#note-menu"].forEach(function (selector) {
+    ["#new-menu", "#note-menu", "#appearance-menu"].forEach(function (selector) {
       var menu = $(selector);
       if (menu && !menu.hidden) { menu.hidden = true; }
     });
     $$("[aria-expanded='true']").forEach(function (button) {
-      if (button.id === "btn-new" || button.id === "btn-note-menu") {
+      if (button.id === "btn-new" || button.id === "btn-note-menu" || button.id === "btn-appearance") {
         button.setAttribute("aria-expanded", "false");
       }
     });
@@ -1408,11 +1562,41 @@
     showView("tags");
   }
 
-  //: The search page starts with what the box is for; the first query replaces the line.
+  //: The search page starts with what the box is for; the first query replaces the empty state.
+  function syncSearchControls() {
+    var kind = state.searchKind || "filenames";
+    $$("#search-mode-tabs .search-mode-btn").forEach(function (btn) {
+      var on = btn.getAttribute("data-kind") === kind;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    var secretBtn = $("#btn-search-only-secret");
+    if (secretBtn) {
+      secretBtn.hidden = kind !== "filenames";
+      secretBtn.classList.toggle("is-active", !!state.searchOnlySecret);
+      secretBtn.setAttribute("aria-pressed", state.searchOnlySecret ? "true" : "false");
+    }
+    var fieldsHint = $("#search-fields-hint");
+    if (fieldsHint) { fieldsHint.hidden = kind !== "filenames"; }
+  }
+
+  function setSearchKind(kind) {
+    if (kind !== "filenames" && kind !== "text" && kind !== "semantic") { kind = "filenames"; }
+    state.searchKind = kind;
+    syncSearchControls();
+    var box = $("#global-search");
+    if (box && box.value.trim()) { runSearch(true); }
+  }
+
   function showSearch() {
     showView("search");
-    var status = $("#search-status");
-    if (status && !status.textContent) { status.textContent = t("web.search_in_sidebar"); }
+    syncSearchControls();
+    var box = $("#global-search");
+    var empty = $("#search-empty-state");
+    var list = $("#global-results");
+    if (empty && list) {
+      empty.hidden = !!(list.children.length || (box && box.value.trim()));
+    }
   }
 
   function openSearch() {
@@ -1506,7 +1690,23 @@
   //: no "http(s)://" literal exists under webui/ (test_web enforces it), so it is assembled.
   var SVG_NS = "http" + "://www.w3.org/2000/svg";
 
-  var GRAPH_BATCH_SIZE = 50;
+  //: 20 nodes per level, and a level opens when zoom passes the next threshold — the previous
+  //: Knowledge graph powered by Cytoscape.js + fcose (bundled offline in vendor/cytoscape-graph.js).
+  var GRAPH_MODULE = "/static/vendor/cytoscape-graph.js";
+
+  function ensureGraphEngine() {
+    if (graphView.cytoscape) { return Promise.resolve(graphView.cytoscape); }
+    if (!graphView.loading) {
+      graphView.loading = import(GRAPH_MODULE).then(function (mod) {
+        graphView.cytoscape = mod.cytoscape || mod.default;
+        return graphView.cytoscape;
+      }).catch(function (err) {
+        graphView.loading = null;
+        throw err;
+      });
+    }
+    return graphView.loading;
+  }
 
   function openGraph() {
     if (window.location.hash !== "#/graph") { window.location.hash = "#/graph"; return; }
@@ -1514,491 +1714,520 @@
   }
 
   function loadGraph() {
-    if (graphView.expandTimer) {
-      clearTimeout(graphView.expandTimer);
-      graphView.expandTimer = null;
-    }
     pushBusy();
-    call("vault.graph", { limit: GRAPH_BATCH_SIZE }).then(function (result) {
+    Promise.all([
+      ensureGraphEngine(),
+      call("vault.graph", {})
+    ]).then(function (results) {
       showView("graph");
-      renderGraph(result.nodes || [], result.edges || [], result);
+      renderGraph(results[1].nodes || [], results[1].edges || [], results[1]);
     }).catch(function (err) { showToast(errorText(err), "error"); }).then(popBusy);
   }
 
-  //: The picture lives inside one <g>: zoom and pan are then a single transform on that group,
-  //: never a re-layout. Nodes and edges keep their elements so dragging moves a line, not a page.
   var graphView = {
-    svg: null, viewport: null, edgeLayer: null, nodeLayer: null,
+    cy: null, cytoscape: null, loading: null,
     nodes: [], edges: [], byPath: {},
-    width: 900, height: 600,
-    tx: 0, ty: 0, k: 1, selected: null, drag: null,
-    totalNodes: 0, totalEdges: 0, hasMore: false,
-    loadingMore: false, expandTimer: null
+    folderColors: {}, folderCount: 0,
+    selected: null,
+    totalNodes: 0, totalEdges: 0,
+    hiddenTypes: {}, relFilter: "", localRoot: null,
+    showEdgeLabels: false, layoutName: "fcose"
   };
 
-  function updateGraphCount() {
+  function updateGraphCount(visibleNodes, visibleEdges) {
     var count = $("#graph-count");
     if (!count) { return; }
     if (!graphView.nodes.length) { count.textContent = ""; return; }
-    if (graphView.totalNodes > graphView.nodes.length) {
+    var vn = typeof visibleNodes === "number" ? visibleNodes : graphView.nodes.length;
+    var ve = typeof visibleEdges === "number" ? visibleEdges : graphView.edges.length;
+    if (vn < graphView.totalNodes) {
       count.textContent = t("graph.count_partial", {
-        nodes: graphView.nodes.length,
+        nodes: vn,
         total: graphView.totalNodes,
-        edges: graphView.edges.length
+        edges: ve
       });
     } else {
       count.textContent = t("graph.count", {
-        nodes: graphView.nodes.length,
-        edges: graphView.edges.length
+        nodes: vn,
+        edges: ve
       });
     }
   }
 
-  function appendGraphEdge(edge) {
-    var a = graphView.byPath[edge.from];
-    var b = graphView.byPath[edge.to];
-    if (!a || !b || !graphView.edgeLayer) { return false; }
-    var line = document.createElementNS(SVG_NS, "line");
-    line.setAttribute("x1", a.x); line.setAttribute("y1", a.y);
-    line.setAttribute("x2", b.x); line.setAttribute("y2", b.y);
-    line.setAttribute("class", "graph-edge");
-    graphView.edgeLayer.appendChild(line);
-    var label = document.createElementNS(SVG_NS, "text");
-    label.setAttribute("x", (a.x + b.x) / 2);
-    label.setAttribute("y", (a.y + b.y) / 2 - 3);
-    label.setAttribute("class", "graph-edge-label");
-    label.setAttribute("dir", "auto");
-    label.textContent = edge.label;
-    graphView.edgeLayer.appendChild(label);
-    edge.line = line;
-    edge.labelEl = label;
-    a.links.push({ edge: edge, other: b, start: true });
-    b.links.push({ edge: edge, other: a, start: false });
-    return true;
+  var GRAPH_PALETTE = [
+    "#3b82f6", "#10b981", "#f59e0b", "#ec4899",
+    "#8b5cf6", "#06b6d4", "#ef4444", "#14b8a6",
+    "#f97316", "#6366f1", "#84cc16", "#d946ef"
+  ];
+
+  function graphNodeFolder(path) {
+    var raw = String(path || "");
+    var idx = raw.lastIndexOf("/");
+    return idx > 0 ? raw.slice(0, idx) : "";
   }
 
-  function appendGraphNode(node, degreeMap) {
-    if (!graphView.nodeLayer) { return; }
-    var deg = typeof node.degree === "number" ? node.degree : (degreeMap[node.path] || 0);
-    var group = document.createElementNS(SVG_NS, "g");
-    group.setAttribute("class", "graph-node");
-    group.setAttribute("transform", "translate(" + node.x + "," + node.y + ")");
-    var radius = 7 + Math.min(7, deg);
-    //: A big transparent circle, because a 10 px dot is not a pointer target.
-    var hit = document.createElementNS(SVG_NS, "circle");
-    hit.setAttribute("r", String(radius + 14));
-    hit.setAttribute("class", "graph-hit");
-    group.appendChild(hit);
-    var circle = document.createElementNS(SVG_NS, "circle");
-    circle.setAttribute("r", String(radius));
-    group.appendChild(circle);
-    var caption = document.createElementNS(SVG_NS, "text");
-    caption.setAttribute("y", String(radius + 16));
-    caption.setAttribute("class", "graph-node-label");
-    caption.setAttribute("dir", "auto");
-    caption.textContent = (node.emoji ? node.emoji + " " : "") + displayName(node);
-    group.appendChild(caption);
-    var hint = document.createElementNS(SVG_NS, "title");
-    hint.textContent = node.path + "\n" + t("relations.count", { count: deg });
-    group.appendChild(hint);
-    node.el = group;
-    node.degree = deg;
-    group.__node = node;
-    graphView.nodeLayer.appendChild(group);
+  function graphNodeType(node) {
+    if (node && node.type) { return String(node.type); }
+    var folder = graphNodeFolder(node && node.path);
+    if (!folder) { return ""; }
+    var idx = folder.lastIndexOf("/");
+    return idx >= 0 ? folder.slice(idx + 1) : folder;
+  }
+
+  function graphFolderColor(folder) {
+    var key = folder || "/";
+    if (graphView.folderColors[key]) { return graphView.folderColors[key]; }
+    var idx = graphView.folderCount;
+    graphView.folderCount += 1;
+    var color = idx < GRAPH_PALETTE.length
+      ? GRAPH_PALETTE[idx]
+      : "hsl(" + Math.round((idx * 137.508) % 360) + ", 68%, 48%)";
+    graphView.folderColors[key] = color;
+    return color;
+  }
+
+  function graphThemeColors() {
+    var cs = getComputedStyle(document.documentElement);
+    return {
+      text: cs.getPropertyValue("--text").trim() || "#e5e7eb",
+      muted: cs.getPropertyValue("--muted").trim() || "#9ca3af",
+      accent: cs.getPropertyValue("--accent").trim() || "#60a5fa",
+      border: cs.getPropertyValue("--border").trim() || "#374151",
+      panel: cs.getPropertyValue("--panel").trim() || "#1f2937",
+      bg: cs.getPropertyValue("--bg").trim() || "#111827"
+    };
+  }
+
+  function buildGraphStyle() {
+    var c = graphThemeColors();
+    return [
+      {
+        selector: "node",
+        style: {
+          "label": "data(label)",
+          "width": "data(size)",
+          "height": "data(size)",
+          "background-color": "data(color)",
+          "background-opacity": 0.28,
+          "border-color": "data(color)",
+          "border-width": 2.5,
+          "color": c.text,
+          "font-size": 12,
+          "font-family": "\"Vazirmatn\", system-ui, -apple-system, sans-serif",
+          "text-valign": "bottom",
+          "text-halign": "center",
+          "text-margin-y": 6,
+          "text-max-width": 130,
+          "text-wrap": "ellipsis",
+          "text-background-color": c.bg,
+          "text-background-opacity": 0.78,
+          "text-background-padding": 3,
+          "text-background-shape": "roundrectangle",
+          "min-zoomed-font-size": 8,
+          "transition-property": "opacity, border-width, background-opacity",
+          "transition-duration": "0.15s"
+        }
+      },
+      {
+        selector: "edge",
+        style: {
+          "width": 1.4,
+          "line-color": c.border,
+          "target-arrow-color": c.border,
+          "target-arrow-shape": "triangle",
+          "arrow-scale": 0.85,
+          "curve-style": "bezier",
+          "control-point-step-size": 28,
+          "label": "",
+          "font-size": 10,
+          "font-family": "\"Vazirmatn\", system-ui, -apple-system, sans-serif",
+          "color": c.text,
+          "text-rotation": "none",
+          "text-background-color": c.panel,
+          "text-background-opacity": 0.92,
+          "text-background-padding": 3,
+          "text-background-shape": "roundrectangle",
+          "text-border-color": c.border,
+          "text-border-width": 1,
+          "text-border-opacity": 0.6,
+          "transition-property": "opacity, line-color, width",
+          "transition-duration": "0.15s"
+        }
+      },
+      {
+        selector: "edge.show-label, edge.highlighted",
+        style: {
+          "label": "data(label)"
+        }
+      },
+      {
+        selector: "node.highlighted",
+        style: {
+          "background-opacity": 0.65,
+          "border-width": 3.2,
+          "z-index": 10
+        }
+      },
+      {
+        selector: "node.selected-node",
+        style: {
+          "background-opacity": 0.95,
+          "border-width": 4,
+          "z-index": 20
+        }
+      },
+      {
+        selector: "edge.highlighted",
+        style: {
+          "line-color": c.accent,
+          "target-arrow-color": c.accent,
+          "width": 2.3,
+          "z-index": 15
+        }
+      },
+      {
+        selector: ".dim",
+        style: {
+          "opacity": 0.13,
+          "text-opacity": 0.06
+        }
+      },
+      {
+        selector: ".filtered-out",
+        style: {
+          "display": "none"
+        }
+      }
+    ];
+  }
+
+  function graphLayoutOptions(name) {
+    if (name === "concentric") {
+      return {
+        name: "concentric",
+        animate: true,
+        animationDuration: 380,
+        concentric: function (node) { return node.data("degree") || 0; },
+        levelWidth: function () { return 2; },
+        minNodeSpacing: 55,
+        padding: 40
+      };
+    }
+    if (name === "breadthfirst") {
+      return {
+        name: "breadthfirst",
+        animate: true,
+        animationDuration: 380,
+        directed: true,
+        spacingFactor: 1.2,
+        padding: 40
+      };
+    }
+    if (name === "circle") {
+      return {
+        name: "circle",
+        animate: true,
+        animationDuration: 380,
+        avoidOverlap: true,
+        padding: 40
+      };
+    }
+    return {
+      name: "fcose",
+      quality: "default",
+      randomize: true,
+      animate: true,
+      animationDuration: 420,
+      fit: true,
+      padding: 40,
+      nodeDimensionsIncludeLabels: true,
+      idealEdgeLength: 115,
+      edgeElasticity: 0.45,
+      nodeRepulsion: 8500,
+      gravity: 0.25,
+      numIter: 2500
+    };
+  }
+
+  function runGraphLayout(name, subset) {
+    if (!graphView.cy) { return; }
+    var target = subset || graphView.cy.elements().not(".filtered-out");
+    if (!target.length) { return; }
+    target.layout(graphLayoutOptions(name || graphView.layoutName)).run();
+  }
+
+  function populateGraphControls(nodes, edges) {
+    var relSelect = $("#graph-rel-filter");
+    if (relSelect) {
+      var prev = graphView.relFilter;
+      relSelect.textContent = "";
+      var allOpt = document.createElement("option");
+      allOpt.value = "";
+      allOpt.textContent = t("graph.all_relations");
+      relSelect.appendChild(allOpt);
+      var relSet = {};
+      edges.forEach(function (e) { if (e.label) { relSet[e.label] = (relSet[e.label] || 0) + 1; } });
+      Object.keys(relSet).sort().forEach(function (label) {
+        var opt = document.createElement("option");
+        opt.value = label;
+        opt.textContent = label + " (" + relSet[label] + ")";
+        relSelect.appendChild(opt);
+      });
+      relSelect.value = relSet[prev] ? prev : "";
+      graphView.relFilter = relSelect.value;
+    }
+
+    var legend = $("#graph-legend");
+    if (legend) {
+      legend.textContent = "";
+      var typeInfo = {};
+      nodes.forEach(function (n) {
+        var key = n.entityType || "/";
+        if (!typeInfo[key]) { typeInfo[key] = { count: 0, color: n.color }; }
+        typeInfo[key].count += 1;
+      });
+      var types = Object.keys(typeInfo);
+      legend.hidden = types.length <= 1;
+      types.sort(function (a, b) { return typeInfo[b].count - typeInfo[a].count; });
+      types.forEach(function (typeKey) {
+        var chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "graph-legend-chip" + (graphView.hiddenTypes[typeKey] ? " graph-legend-chip--off" : "");
+        chip.style.setProperty("--chip-color", typeInfo[typeKey].color);
+        var dot = document.createElement("span");
+        dot.className = "graph-legend-chip__dot";
+        chip.appendChild(dot);
+        chip.appendChild(document.createTextNode(typeKey + " (" + typeInfo[typeKey].count + ")"));
+        chip.addEventListener("click", function () {
+          graphView.hiddenTypes[typeKey] = !graphView.hiddenTypes[typeKey];
+          chip.classList.toggle("graph-legend-chip--off", !!graphView.hiddenTypes[typeKey]);
+          applyGraphFilters();
+        });
+        legend.appendChild(chip);
+      });
+    }
+  }
+
+  function applyGraphFilters() {
+    var cy = graphView.cy;
+    if (!cy) { return; }
+    var localSet = null;
+    if (graphView.localRoot && graphView.byPath[graphView.localRoot]) {
+      localSet = {};
+      localSet[graphView.localRoot] = true;
+      var rootEl = cy.getElementById(graphView.localRoot);
+      if (rootEl && rootEl.length) {
+        rootEl.neighborhood("node").forEach(function (n) { localSet[n.id()] = true; });
+      }
+    }
+    var showAllBtn = $("#btn-graph-show-all");
+    if (showAllBtn) { showAllBtn.hidden = !localSet; }
+
+    var vn = 0;
+    var ve = 0;
+    cy.batch(function () {
+      cy.nodes().forEach(function (n) {
+        var typeKey = n.data("entityType") || "/";
+        var visible = !graphView.hiddenTypes[typeKey] && (!localSet || !!localSet[n.id()]);
+        n.toggleClass("filtered-out", !visible);
+      });
+      cy.edges().forEach(function (e) {
+        var srcOk = !e.source().hasClass("filtered-out");
+        var dstOk = !e.target().hasClass("filtered-out");
+        var relOk = !graphView.relFilter || e.data("label") === graphView.relFilter;
+        var visible = srcOk && dstOk && relOk;
+        e.toggleClass("filtered-out", !visible);
+        e.toggleClass("show-label", !!graphView.showEdgeLabels);
+        if (visible) { ve += 1; }
+      });
+      if (graphView.relFilter) {
+        cy.nodes().not(".filtered-out").forEach(function (n) {
+          if (!n.connectedEdges().not(".filtered-out").length) {
+            n.addClass("filtered-out");
+          }
+        });
+      }
+      vn = cy.nodes().not(".filtered-out").length;
+    });
+    updateGraphCount(vn, ve);
+  }
+
+  function highlightGraphNeighborhood(cyNode) {
+    var cy = graphView.cy;
+    if (!cy) { return; }
+    cy.batch(function () {
+      cy.elements().removeClass("dim highlighted selected-node");
+      if (!cyNode || !cyNode.length) { return; }
+      var near = cyNode.closedNeighborhood();
+      cy.elements().not(near).addClass("dim");
+      near.addClass("highlighted");
+      cyNode.addClass("selected-node");
+    });
   }
 
   function renderGraph(nodes, edges, meta) {
     meta = meta || {};
-    var box = $("#graph-canvas");
     var empty = $("#graph-empty");
-    var previous = box.querySelector(".graph-svg");
-    if (previous) { previous.remove(); }
-    if (graphView.expandTimer) {
-      clearTimeout(graphView.expandTimer);
-      graphView.expandTimer = null;
+    if (graphView.cy) {
+      graphView.cy.destroy();
+      graphView.cy = null;
     }
     graphView.nodes = nodes;
     graphView.edges = edges;
     graphView.byPath = {};
+    graphView.folderColors = {};
+    graphView.folderCount = 0;
     graphView.selected = null;
-    graphView.svg = null;
-    graphView.viewport = null;
-    graphView.edgeLayer = null;
-    graphView.nodeLayer = null;
-    graphView.drag = null;
-    graphView.k = 1;
-    graphView.tx = 0;
-    graphView.ty = 0;
     graphView.totalNodes = meta.total_nodes || nodes.length;
     graphView.totalEdges = meta.total_edges || edges.length;
-    graphView.hasMore = !!meta.has_more;
-    graphView.loadingMore = false;
+    graphView.hiddenTypes = {};
+    graphView.relFilter = "";
+    graphView.localRoot = null;
     renderGraphInfo(null);
     if (empty) { empty.hidden = !!nodes.length; }
+    var controls = $("#graph-controls");
+    if (controls) { controls.hidden = !nodes.length; }
+    var legend = $("#graph-legend");
+    if (legend && !nodes.length) { legend.hidden = true; }
     updateGraphCount();
-    if (!nodes.length) { return; }
-    var width = box.clientWidth || 900;
-    var height = box.clientHeight || 600;
-    graphView.width = width;
-    graphView.height = height;
-    //: Seeded on a circle, so the same graph always comes out in the same shape.
-    nodes.forEach(function (node, index) {
-      var angle = (index / nodes.length) * Math.PI * 2;
-      var radius = Math.min(width, height) * 0.34;
-      node.x = width / 2 + Math.cos(angle) * radius;
-      node.y = height / 2 + Math.sin(angle) * radius;
-      node.links = [];
-      graphView.byPath[node.path] = node;
-    });
-    relaxGraph(nodes, edges, width, height);
+    if (!nodes.length || !graphView.cytoscape) { return; }
+
     var degree = {};
     nodes.forEach(function (node) { degree[node.path] = 0; });
     edges.forEach(function (edge) {
       degree[edge.from] = (degree[edge.from] || 0) + 1;
       degree[edge.to] = (degree[edge.to] || 0) + 1;
     });
-    var svg = document.createElementNS(SVG_NS, "svg");
-    svg.setAttribute("viewBox", "0 0 " + width + " " + height);
-    svg.setAttribute("class", "graph-svg");
-    svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
-    var viewport = document.createElementNS(SVG_NS, "g");
-    viewport.setAttribute("class", "graph-viewport");
-    var edgeLayer = document.createElementNS(SVG_NS, "g");
-    edgeLayer.setAttribute("class", "graph-edges");
-    var nodeLayer = document.createElementNS(SVG_NS, "g");
-    nodeLayer.setAttribute("class", "graph-nodes");
-    viewport.appendChild(edgeLayer);
-    viewport.appendChild(nodeLayer);
-    graphView.edgeLayer = edgeLayer;
-    graphView.nodeLayer = nodeLayer;
-    edges.forEach(function (edge) { appendGraphEdge(edge); });
-    nodes.forEach(function (node) { appendGraphNode(node, degree); });
-    svg.appendChild(viewport);
-    svg.addEventListener("wheel", graphZoom, { passive: false });
-    svg.addEventListener("pointerdown", graphPointerDown);
-    svg.addEventListener("pointermove", graphPointerMove);
-    svg.addEventListener("pointerup", graphPointerUp);
-    svg.addEventListener("pointercancel", graphPointerUp);
-    svg.addEventListener("dblclick", function (ev) {
-      var group = ev.target.closest ? ev.target.closest(".graph-node") : null;
-      if (group && group.__node) { navigateNote(group.__node.path); }
-    });
-    box.appendChild(svg);
-    graphView.svg = svg;
-    graphView.viewport = viewport;
-    applyGraphTransform();
-  }
 
-  function applyGraphTransform() {
-    if (!graphView.viewport) { return; }
-    graphView.viewport.setAttribute(
-      "transform",
-      "translate(" + graphView.tx + "," + graphView.ty + ") scale(" + graphView.k + ")"
-    );
-  }
-
-  //: A client point in the svg's own units: the viewBox scaling is already in the screen matrix,
-  //: so this keeps working when the window (or the phone) resizes.
-  function graphPoint(ev) {
-    var point = graphView.svg.createSVGPoint();
-    point.x = ev.clientX;
-    point.y = ev.clientY;
-    return point.matrixTransform(graphView.svg.getScreenCTM().inverse());
-  }
-
-  //: The same point inside the zoomed group — what a drag is measured in.
-  function graphWorld(ev) {
-    var point = graphPoint(ev);
-    return {
-      x: (point.x - graphView.tx) / graphView.k,
-      y: (point.y - graphView.ty) / graphView.k
-    };
-  }
-
-  function graphZoom(ev) {
-    ev.preventDefault();
-    var point = graphPoint(ev);
-    var world = graphWorld(ev);
-    var factor = Math.exp(-ev.deltaY * 0.0015);
-    graphView.k = Math.min(4, Math.max(0.3, graphView.k * factor));
-    graphView.tx = point.x - world.x * graphView.k;
-    graphView.ty = point.y - world.y * graphView.k;
-    applyGraphTransform();
-    if (ev.deltaY < 0 && graphView.hasMore) {
-      scheduleGraphExpand();
-    }
-  }
-
-  function graphNodesInView() {
-    var margin = 24;
-    var w = graphView.width || 900;
-    var h = graphView.height || 600;
-    var k = graphView.k || 1;
-    var tx = graphView.tx || 0;
-    var ty = graphView.ty || 0;
-    var visible = [];
-    graphView.nodes.forEach(function (node) {
-      var sx = node.x * k + tx;
-      var sy = node.y * k + ty;
-      if (sx >= -margin && sx <= w + margin && sy >= -margin && sy <= h + margin) {
-        visible.push(node.path);
-      }
-    });
-    return visible;
-  }
-
-  function scheduleGraphExpand() {
-    if (graphView.expandTimer) { clearTimeout(graphView.expandTimer); }
-    graphView.expandTimer = setTimeout(function () {
-      graphView.expandTimer = null;
-      expandGraphInView();
-    }, 220);
-  }
-
-  function expandGraphInView() {
-    if (!graphView.hasMore || graphView.loadingMore || !graphView.svg) { return; }
-    var seeds = graphNodesInView();
-    if (!seeds.length) { return; }
-    var exclude = Object.keys(graphView.byPath);
-    graphView.loadingMore = true;
-    var svgSnapshot = graphView.svg;
-    call("vault.graph", {
-      limit: GRAPH_BATCH_SIZE,
-      seeds: seeds,
-      exclude: exclude
-    }).then(function (result) {
-      if (graphView.svg !== svgSnapshot) { return; }
-      graphView.totalNodes = result.total_nodes || graphView.totalNodes;
-      graphView.totalEdges = result.total_edges || graphView.totalEdges;
-      graphView.hasMore = !!result.has_more;
-      var incomingNodes = result.nodes || [];
-      var incomingEdges = result.edges || [];
-      if (!incomingNodes.length && !incomingEdges.length) { return; }
-      mergeGraphBatch(incomingNodes, incomingEdges);
-    }).catch(function (err) {
-      showToast(errorText(err), "error");
-    }).then(function () {
-      graphView.loadingMore = false;
-    });
-  }
-
-  function mergeGraphBatch(incomingNodes, incomingEdges) {
-    var newNodes = [];
-    var newSet = {};
-    incomingNodes.forEach(function (node) {
-      if (graphView.byPath[node.path]) { return; }
-      node.links = [];
+    var elements = [];
+    nodes.forEach(function (node) {
+      var deg = typeof node.degree === "number" ? node.degree : (degree[node.path] || 0);
+      var folder = graphNodeFolder(node.path);
+      var color = graphFolderColor(folder);
+      var entityType = graphNodeType(node);
+      node.degree = deg;
+      node.color = color;
+      node.entityType = entityType;
       graphView.byPath[node.path] = node;
-      newSet[node.path] = true;
-      newNodes.push(node);
-    });
-    if (!newNodes.length) { return; }
-    var w = graphView.width || 900;
-    var h = graphView.height || 600;
-    var k = graphView.k || 1;
-    var tx = graphView.tx || 0;
-    var ty = graphView.ty || 0;
-    var fallbackX = (w / 2 - tx) / k;
-    var fallbackY = (h / 2 - ty) / k;
-    newNodes.forEach(function (node, idx) {
-      var sumX = 0;
-      var sumY = 0;
-      var count = 0;
-      incomingEdges.forEach(function (edge) {
-        var otherPath = edge.from === node.path ? edge.to : (edge.to === node.path ? edge.from : null);
-        if (!otherPath || newSet[otherPath]) { return; }
-        var anchor = graphView.byPath[otherPath];
-        if (anchor) {
-          sumX += anchor.x;
-          sumY += anchor.y;
-          count += 1;
+      elements.push({
+        group: "nodes",
+        data: {
+          id: node.path,
+          label: (node.emoji ? node.emoji + " " : "") + displayName(node),
+          color: color,
+          entityType: entityType,
+          degree: deg,
+          size: Math.round(22 + Math.min(28, Math.log2(1 + deg) * 9))
         }
       });
-      var cx = count ? sumX / count : fallbackX;
-      var cy = count ? sumY / count : fallbackY;
-      var angle = (idx / newNodes.length) * Math.PI * 2;
-      var spread = 60 / Math.max(0.5, k);
-      node.x = cx + Math.cos(angle) * spread;
-      node.y = cy + Math.sin(angle) * spread;
     });
-    newNodes.forEach(function (node) { graphView.nodes.push(node); });
-    var newEdges = [];
-    incomingEdges.forEach(function (edge) {
-      if (graphView.byPath[edge.from] && graphView.byPath[edge.to]) {
-        newEdges.push(edge);
-      }
-    });
-    relaxNewGraphNodes(newNodes, graphView.nodes, newEdges);
-    newEdges.forEach(function (edge) {
-      if (appendGraphEdge(edge)) { graphView.edges.push(edge); }
-    });
-    newNodes.forEach(function (node) { appendGraphNode(node, {}); });
-    updateGraphCount();
-    if (graphView.selected) {
-      selectGraphNode(graphView.selected.path);
-    }
-  }
-
-  //: Relax only newly loaded nodes against the existing graph so the user's viewport stays stable.
-  function relaxNewGraphNodes(newNodes, allNodes, newEdges) {
-    var byPath = graphView.byPath;
-    var newSet = {};
-    newNodes.forEach(function (n) { newSet[n.path] = true; });
-    var links = [];
-    newEdges.forEach(function (edge) {
-      var a = byPath[edge.from];
-      var b = byPath[edge.to];
-      if (a && b && a !== b) { links.push([a, b]); }
-    });
-    var repulsion = 2200;
-    var spring = 0.04;
-    var rest = 100;
-    for (var step = 0; step < 90; step += 1) {
-      for (var i = 0; i < newNodes.length; i += 1) {
-        var a = newNodes[i];
-        for (var j = 0; j < allNodes.length; j += 1) {
-          var b = allNodes[j];
-          if (a === b) { continue; }
-          var dx = b.x - a.x;
-          var dy = b.y - a.y;
-          var dist = Math.sqrt(dx * dx + dy * dy) || 0.01;
-          var push = repulsion / (dist * dist);
-          a.x -= (dx / dist) * push;
-          a.y -= (dy / dist) * push;
-        }
-      }
-      links.forEach(function (pair) {
-        var a = pair[0];
-        var b = pair[1];
-        var dx = b.x - a.x;
-        var dy = b.y - a.y;
-        var dist = Math.sqrt(dx * dx + dy * dy) || 0.01;
-        var pull = (dist - rest) * spring;
-        if (newSet[a.path]) {
-          a.x += (dx / dist) * pull;
-          a.y += (dy / dist) * pull;
-        }
-        if (newSet[b.path]) {
-          b.x -= (dx / dist) * pull;
-          b.y -= (dy / dist) * pull;
+    edges.forEach(function (edge, idx) {
+      if (!graphView.byPath[edge.from] || !graphView.byPath[edge.to]) { return; }
+      elements.push({
+        group: "edges",
+        data: {
+          id: "e" + idx + ":" + edge.from + "->" + edge.to,
+          source: edge.from,
+          target: edge.to,
+          label: edge.label
         }
       });
-    }
-  }
-
-  function graphPointerDown(ev) {
-    if (ev.button !== 0) { return; }
-    var group = ev.target.closest ? ev.target.closest(".graph-node") : null;
-    var node = group && group.__node ? group.__node : null;
-    graphView.drag = {
-      node: node,
-      start: graphWorld(ev),
-      tx: graphView.tx,
-      ty: graphView.ty,
-      origin: node ? { x: node.x, y: node.y } : null,
-      moved: false
-    };
-    if (graphView.svg.setPointerCapture) {
-      try { graphView.svg.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
-    }
-    ev.preventDefault();
-  }
-
-  function graphPointerMove(ev) {
-    var drag = graphView.drag;
-    if (!drag) { return; }
-    var point = graphWorld(ev);
-    var dx = point.x - drag.start.x;
-    var dy = point.y - drag.start.y;
-    //: Three screen pixels: enough to tell a drag from a click at any zoom level.
-    if (!drag.moved && Math.abs(point.x - drag.start.x) + Math.abs(point.y - drag.start.y) > 3 / graphView.k) {
-      drag.moved = true;
-    }
-    if (!drag.moved) { return; }
-    if (drag.node) {
-      drag.node.x = drag.origin.x + dx;
-      drag.node.y = drag.origin.y + dy;
-      moveGraphNode(drag.node);
-      return;
-    }
-    graphView.tx = drag.tx + dx * graphView.k;
-    graphView.ty = drag.ty + dy * graphView.k;
-    applyGraphTransform();
-  }
-
-  function graphPointerUp(ev) {
-    var drag = graphView.drag;
-    graphView.drag = null;
-    if (!drag) { return; }
-    if (graphView.svg && graphView.svg.releasePointerCapture) {
-      try { graphView.svg.releasePointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
-    }
-    if (drag.moved) { return; }
-    selectGraphNode(drag.node ? drag.node.path : null);
-  }
-
-  //: One node moved: its own transform, the lines that end on it, and their labels.
-  function moveGraphNode(node) {
-    if (node.el) {
-      node.el.setAttribute("transform", "translate(" + node.x + "," + node.y + ")");
-    }
-    node.links.forEach(function (link) {
-      var edge = link.edge;
-      var other = link.other;
-      if (link.start) {
-        edge.line.setAttribute("x1", node.x);
-        edge.line.setAttribute("y1", node.y);
-      } else {
-        edge.line.setAttribute("x2", node.x);
-        edge.line.setAttribute("y2", node.y);
-      }
-      edge.labelEl.setAttribute("x", (node.x + other.x) / 2);
-      edge.labelEl.setAttribute("y", (node.y + other.y) / 2 - 3);
     });
-  }
 
-  function graphNeighbours(path) {
-    var names = {};
-    graphView.edges.forEach(function (edge) {
-      if (edge.from === path) { names[edge.to] = true; }
-      if (edge.to === path) { names[edge.from] = true; }
+    var container = $("#cy-container");
+    var cy = graphView.cytoscape({
+      container: container,
+      elements: elements,
+      style: buildGraphStyle(),
+      layout: graphLayoutOptions(graphView.layoutName),
+      minZoom: 0.2,
+      maxZoom: 4,
+      wheelSensitivity: 0.25
     });
-    return names;
+    graphView.cy = cy;
+
+    cy.on("tap", "node", function (ev) {
+      selectGraphNode(ev.target.id(), false);
+    });
+    cy.on("dbltap", "node", function (ev) {
+      navigateNote(ev.target.id());
+    });
+    cy.on("tap", function (ev) {
+      if (ev.target === cy) { selectGraphNode(null); }
+    });
+    cy.on("mouseover", "node", function (ev) {
+      if (!graphView.selected) { highlightGraphNeighborhood(ev.target); }
+    });
+    cy.on("mouseout", "node", function () {
+      if (!graphView.selected) { highlightGraphNeighborhood(null); }
+    });
+    cy.on("mouseover", "edge", function (ev) {
+      if (!graphView.selected) { ev.target.addClass("highlighted"); }
+    });
+    cy.on("mouseout", "edge", function (ev) {
+      if (!graphView.selected) { ev.target.removeClass("highlighted"); }
+    });
+
+    populateGraphControls(nodes, edges);
+    applyGraphFilters();
   }
 
-  //: Selecting is traversing: the graph stays put, the selection's own edges stay lit, and the
-  //: panel beside it lists where you can go next.
   function selectGraphNode(path, focus) {
     var node = path ? graphView.byPath[path] : null;
     graphView.selected = node || null;
-    var near = node ? graphNeighbours(node.path) : {};
-    graphView.nodes.forEach(function (item) {
-      if (!item.el) { return; }
-      var close = !!node && (item === node || near[item.path]);
-      item.el.classList.toggle("graph-node--selected", item === node);
-      item.el.classList.toggle("graph-node--near", !!node && item !== node && close);
-      item.el.classList.toggle("graph-node--dim", !!node && !close);
-    });
-    graphView.edges.forEach(function (edge) {
-      if (!edge.line) { return; }
-      var close = !!node && (edge.from === node.path || edge.to === node.path);
-      edge.line.classList.toggle("graph-edge--near", close);
-      edge.line.classList.toggle("graph-edge--dim", !!node && !close);
-      edge.labelEl.classList.toggle("graph-edge--near", close);
-      edge.labelEl.classList.toggle("graph-edge--dim", !!node && !close);
-    });
+    var cy = graphView.cy;
+    var cyNode = cy && node ? cy.getElementById(node.path) : null;
+    highlightGraphNeighborhood(cyNode);
     renderGraphInfo(node);
-    if (node && focus) { focusGraphNode(node); }
+    if (cy && cyNode && cyNode.length && focus) {
+      cy.animate({
+        center: { eles: cyNode },
+        zoom: Math.max(cy.zoom(), 1.35)
+      }, { duration: 280 });
+    }
   }
 
-  //: Centring a hop: a neighbour may be dragged far off-screen.
-  function focusGraphNode(node) {
-    var box = $("#graph-canvas");
-    var width = box.clientWidth || 900;
-    var height = box.clientHeight || 600;
-    graphView.tx = width / 2 - node.x * graphView.k;
-    graphView.ty = height / 2 - node.y * graphView.k;
-    applyGraphTransform();
+  function focusLocalGraph(path) {
+    if (!graphView.cy || !graphView.byPath[path]) { return; }
+    graphView.localRoot = path;
+    applyGraphFilters();
+    runGraphLayout("concentric");
+    selectGraphNode(path, false);
+  }
+
+  function updateGraphSearchResults() {
+    var input = $("#graph-search");
+    var list = $("#graph-search-results");
+    if (!input || !list) { return; }
+    var q = input.value.trim().toLowerCase();
+    list.textContent = "";
+    if (!q || !graphView.nodes.length) { list.hidden = true; return; }
+    var matches = graphView.nodes.filter(function (n) {
+      return displayName(n).toLowerCase().indexOf(q) !== -1 ||
+             n.path.toLowerCase().indexOf(q) !== -1 ||
+             (n.entityType && n.entityType.toLowerCase().indexOf(q) !== -1);
+    }).slice(0, 12);
+    if (!matches.length) { list.hidden = true; return; }
+    matches.forEach(function (n) {
+      var item = document.createElement("button");
+      item.type = "button";
+      item.className = "graph-search-item";
+      item.dir = "auto";
+      item.textContent = (n.emoji ? n.emoji + " " : "") + displayName(n);
+      if (n.entityType) {
+        var tag = document.createElement("span");
+        tag.className = "graph-search-item__type";
+        tag.textContent = n.entityType;
+        item.appendChild(tag);
+      }
+      item.addEventListener("click", function () {
+        list.hidden = true;
+        input.value = displayName(n);
+        selectGraphNode(n.path, true);
+      });
+      list.appendChild(item);
+    });
+    list.hidden = false;
   }
 
   function renderGraphInfo(node) {
@@ -2012,6 +2241,34 @@
     heading.dir = "auto";
     heading.textContent = (node.emoji ? node.emoji + " " : "") + displayName(node);
     panel.appendChild(heading);
+    if (node.entityType) {
+      var badge = document.createElement("span");
+      badge.className = "graph-info__type";
+      badge.dir = "auto";
+      if (node.color) { badge.style.setProperty("--node-color", node.color); }
+      var dot = document.createElement("span");
+      dot.className = "graph-info__dot";
+      dot.setAttribute("aria-hidden", "true");
+      badge.appendChild(dot);
+      badge.appendChild(document.createTextNode(node.entityType));
+      panel.appendChild(badge);
+    }
+    var actions = document.createElement("div");
+    actions.className = "graph-info__actions";
+    var focusBtn = document.createElement("button");
+    focusBtn.type = "button";
+    focusBtn.className = "graph-info__focus";
+    focusBtn.textContent = t("graph.focus_local");
+    focusBtn.addEventListener("click", function () { focusLocalGraph(node.path); });
+    actions.appendChild(focusBtn);
+    var open = document.createElement("button");
+    open.type = "button";
+    open.className = "graph-info__open";
+    open.textContent = t("graph.open_note");
+    open.addEventListener("click", function () { navigateNote(node.path); });
+    actions.appendChild(open);
+    panel.appendChild(actions);
+
     var rows = [];
     graphView.edges.forEach(function (edge) {
       if (edge.from === node.path) { rows.push({ edge: edge, out: true, other: edge.to }); }
@@ -2031,70 +2288,24 @@
       button.addEventListener("click", function () { selectGraphNode(target.path, true); });
       panel.appendChild(button);
     });
-    var open = document.createElement("button");
-    open.type = "button";
-    open.className = "graph-info__open";
-    open.textContent = t("graph.open_note");
-    open.addEventListener("click", function () { navigateNote(node.path); });
-    panel.appendChild(open);
   }
 
   function resetGraphView() {
-    graphView.k = 1;
-    graphView.tx = 0;
-    graphView.ty = 0;
-    applyGraphTransform();
+    graphView.hiddenTypes = {};
+    graphView.relFilter = "";
+    graphView.localRoot = null;
+    var relSelect = $("#graph-rel-filter");
+    if (relSelect) { relSelect.value = ""; }
+    var searchInput = $("#graph-search");
+    if (searchInput) { searchInput.value = ""; }
+    var searchList = $("#graph-search-results");
+    if (searchList) { searchList.hidden = true; }
+    $$(".graph-legend-chip").forEach(function (c) { c.classList.remove("graph-legend-chip--off"); });
+    applyGraphFilters();
     selectGraphNode(null);
-  }
-
-  //: A plain spring layout: every pair pushes apart, every edge pulls its ends together, and the
-  //: middle keeps the cloud in place. Well under a frame for the tens of entities a vault holds;
-  //: a graph in the thousands would want a real layout library instead.
-  function relaxGraph(nodes, edges, width, height) {
-    var byPath = {};
-    nodes.forEach(function (node) { byPath[node.path] = node; });
-    var links = [];
-    edges.forEach(function (edge) {
-      var a = byPath[edge.from];
-      var b = byPath[edge.to];
-      if (a && b && a !== b) { links.push([a, b]); }
-    });
-    var repulsion = 2600;
-    var spring = 0.02;
-    var rest = 120;
-    var centre = 0.015;
-    for (var step = 0; step < 220; step += 1) {
-      for (var i = 0; i < nodes.length; i += 1) {
-        for (var j = i + 1; j < nodes.length; j += 1) {
-          var a = nodes[i];
-          var b = nodes[j];
-          var dx = b.x - a.x;
-          var dy = b.y - a.y;
-          var dist = Math.sqrt(dx * dx + dy * dy) || 0.01;
-          var push = repulsion / (dist * dist);
-          a.x -= (dx / dist) * push; a.y -= (dy / dist) * push;
-          b.x += (dx / dist) * push; b.y += (dy / dist) * push;
-        }
-      }
-      links.forEach(function (pair) {
-        var a = pair[0];
-        var b = pair[1];
-        var dx = b.x - a.x;
-        var dy = b.y - a.y;
-        var dist = Math.sqrt(dx * dx + dy * dy) || 0.01;
-        var pull = (dist - rest) * spring;
-        a.x += (dx / dist) * pull; a.y += (dy / dist) * pull;
-        b.x -= (dx / dist) * pull; b.y -= (dy / dist) * pull;
-      });
-      nodes.forEach(function (node) {
-        node.x += (width / 2 - node.x) * centre;
-        node.y += (height / 2 - node.y) * centre;
-      });
+    if (graphView.cy) {
+      graphView.cy.fit(graphView.cy.elements().not(".filtered-out"), 40);
     }
-    nodes.forEach(function (node) {
-      node.x = Math.max(70, Math.min(width - 70, node.x));
-      node.y = Math.max(40, Math.min(height - 40, node.y));
-    });
   }
 
   //: The note's infobox: its fields as a real table (relation type | value), never text inside
@@ -2923,8 +3134,8 @@
     var label = entry.is_dir ? t("menu.delete_folder") : t("menu.delete");
     var button = document.createElement("button");
     button.type = "button";
-    button.className = "row-action";
-    button.textContent = "🗑";
+    button.className = "row-action row-action--danger";
+    button.appendChild(makeIcon("trash"));
     button.title = label;
     button.setAttribute("aria-label", label + ": " + (entry.name || entry.path));
     button.addEventListener("click", function (ev) {
@@ -2940,7 +3151,7 @@
     var button = document.createElement("button");
     button.type = "button";
     button.className = "row-action";
-    button.textContent = "✏️";
+    button.appendChild(makeIcon("edit"));
     button.title = label;
     button.setAttribute("aria-label", label + ": " + (entry.name || entry.path));
     button.addEventListener("click", function (ev) {
@@ -4404,6 +4615,8 @@
     if (toolbar) { toolbar.hidden = false; }
     var button = $("#btn-visual");
     if (button) { button.classList.remove("active"); button.setAttribute("aria-pressed", "false"); }
+    var edPreview = $("#btn-editor-preview");
+    if (edPreview) { edPreview.hidden = false; }
   }
 
   function openVisualEditor() {
@@ -4443,6 +4656,8 @@
       updatePreview();
       var button = $("#btn-visual");
       if (button) { button.classList.add("active"); button.setAttribute("aria-pressed", "true"); }
+      var edPreview = $("#btn-editor-preview");
+      if (edPreview) { edPreview.hidden = true; }
       handle.focus();
       return true;
     }).catch(function (err) {
@@ -5988,29 +6203,58 @@
   }
 
   /* --------------------------------------------------------------- search */
-  function runSearch() {
-    var query = $("#global-search").value.trim();
-    if (!query) { return; }
+  function runSearch(explicit) {
+    var box = $("#global-search");
+    var query = box ? box.value.trim() : "";
+    var list = $("#global-results");
+    var status = $("#search-status");
+    var empty = $("#search-empty-state");
+    var emptyText = empty ? empty.querySelector(".search-empty__text") : null;
+    if (!query) {
+      state.searchSeq += 1;
+      if (list) { list.textContent = ""; }
+      if (status) { status.textContent = ""; }
+      if (emptyText) { emptyText.textContent = t("web.search_in_sidebar"); }
+      if (empty) { empty.hidden = false; }
+      return;
+    }
+    var kind = state.searchKind || "filenames";
     var method = {
       filenames: "vault.search_filenames",
       text: "vault.search_text",
       semantic: "vault.search_semantic"
-    }[state.searchKind];
-    $("#search-crumbs").textContent = t("web.search_all") + ": " + query;
-    $("#search-heading").textContent = t("web.search_heading");
-    pushBusy();
-    call(method, { query: query, limit: 50 }).then(function (result) {
-      renderSearchResults(result.results || []);
-      $("#search-status").textContent = t("web.results_count", { count: result.count || 0 });
+    }[kind] || "vault.search_filenames";
+    var params = { query: query, limit: 50 };
+    if (kind === "filenames") {
+      params.only_secret = !!state.searchOnlySecret;
+      params.fields = true;
+    }
+    var seq = ++state.searchSeq;
+    var useBusy = !!explicit || kind === "semantic";
+    if (useBusy) { pushBusy(); }
+    call(method, params).then(function (result) {
+      if (seq !== state.searchSeq) { return; }
+      var hits = result.results || [];
+      renderSearchResults(hits);
+      var count = typeof result.count === "number" ? result.count : hits.length;
+      if (status) { status.textContent = t("web.results_count", { count: count }); }
+      if (empty) {
+        empty.hidden = hits.length > 0;
+        if (!hits.length && emptyText) { emptyText.textContent = t("search.empty"); }
+      }
       showView("search");
       restorePreviewAfterRender();
     }).catch(function (err) {
-      $("#search-status").textContent = err.code === "PROVIDER_UNAVAILABLE"
-        ? t("search.semantic_unavailable", { reason: (err.details && err.details.reason) || "" })
-        : errorText(err);
-      $("#global-results").textContent = "";
+      if (seq !== state.searchSeq) { return; }
+      if (status) {
+        status.textContent = err.code === "PROVIDER_UNAVAILABLE"
+          ? t("search.semantic_unavailable", { reason: (err.details && err.details.reason) || "" })
+          : errorText(err);
+      }
+      if (list) { list.textContent = ""; }
+      if (empty) { empty.hidden = true; }
       showView("search");
-    }).then(popBusy);
+    }).then(function () { if (useBusy) { popBusy(); } });
   }
 
   function renderSearchResults(results) {
@@ -6018,20 +6262,46 @@
     list.textContent = "";
     results.forEach(function (hit) {
       var li = document.createElement("li");
-      //: The path and its row actions share one line; the snippet wraps under it (`.results li`
-      //: is a column). Without this head the action cell would sit on a line of its own.
       var head = document.createElement("div");
       head.className = "result-head";
-      var title = document.createElement("span");
-      var path = hit.logical_path || hit.path || "";
-      title.className = "result-path";
-      title.dir = "auto";
-      title.textContent = path;
+      var rawPath = String(hit.logical_path || hit.path || "");
+      var cleanPath = "/" + rawPath.replace(/^\/+/, "");
+      var parts = cleanPath.split("/");
+      var baseName = parts.pop() || cleanPath;
+      var folderPath = parts.join("/") || "/";
+
       var emoji = emojiSpan(hit);
       if (emoji) { head.appendChild(emoji); }
+      var title = document.createElement("span");
+      title.className = "result-title";
+      title.dir = "auto";
+      title.textContent = baseName.replace(/\.md$/i, "");
       head.appendChild(title);
+
+      if (hit.match === "field" && Array.isArray(hit.fields)) {
+        hit.fields.slice(0, 3).forEach(function (field) {
+          var badge = document.createElement("span");
+          badge.className = "result-badge";
+          badge.textContent = t("search.field_" + field) || field;
+          head.appendChild(badge);
+        });
+      }
+      if (state.searchKind === "semantic" && typeof hit.score === "number" && hit.score > 0) {
+        var scoreBadge = document.createElement("span");
+        scoreBadge.className = "result-badge";
+        scoreBadge.textContent = Math.round(hit.score * 100) + "%";
+        head.appendChild(scoreBadge);
+      }
+
       head.appendChild(rowActions(hit));
       li.appendChild(head);
+
+      var sub = document.createElement("span");
+      sub.className = "result-path-sub";
+      sub.dir = "auto";
+      sub.textContent = folderPath;
+      li.appendChild(sub);
+
       if (hit.snippet) {
         var snippet = document.createElement("span");
         snippet.className = "snippet";
@@ -6040,10 +6310,10 @@
         li.appendChild(snippet);
       }
       li.addEventListener("click", function (ev) {
-        rowClicked(li, "/" + path.replace(/^\//, ""), ev);
+        rowClicked(li, cleanPath, ev);
       });
       li.addEventListener("dblclick", function () {
-        navigateNote("/" + path.replace(/^\//, ""));
+        navigateNote(cleanPath);
       });
       li.__entry = entryRef(hit);
       bindRowMenu(li, hit);
@@ -6550,6 +6820,82 @@
     if (logFile) { logFile.addEventListener("change", loadLogs); }
     var graphReset = $("#btn-graph-reset");
     if (graphReset) { graphReset.addEventListener("click", resetGraphView); }
+    var graphLayout = $("#graph-layout");
+    if (graphLayout) {
+      graphLayout.addEventListener("change", function () {
+        graphView.layoutName = graphLayout.value || "fcose";
+        runGraphLayout(graphView.layoutName);
+      });
+    }
+    var graphRelFilter = $("#graph-rel-filter");
+    if (graphRelFilter) {
+      graphRelFilter.addEventListener("change", function () {
+        graphView.relFilter = graphRelFilter.value || "";
+        applyGraphFilters();
+      });
+    }
+    var graphEdgeLabels = $("#btn-graph-edge-labels");
+    if (graphEdgeLabels) {
+      graphEdgeLabels.addEventListener("click", function () {
+        graphView.showEdgeLabels = !graphView.showEdgeLabels;
+        graphEdgeLabels.setAttribute("aria-pressed", graphView.showEdgeLabels ? "true" : "false");
+        applyGraphFilters();
+      });
+    }
+    var graphShowAll = $("#btn-graph-show-all");
+    if (graphShowAll) {
+      graphShowAll.addEventListener("click", function () {
+        graphView.localRoot = null;
+        applyGraphFilters();
+        runGraphLayout(graphView.layoutName);
+        selectGraphNode(null);
+      });
+    }
+    var graphSearch = $("#graph-search");
+    if (graphSearch) {
+      graphSearch.addEventListener("input", updateGraphSearchResults);
+      graphSearch.addEventListener("focus", updateGraphSearchResults);
+      graphSearch.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape") {
+          var list = $("#graph-search-results");
+          if (list) { list.hidden = true; }
+        } else if (ev.key === "Enter") {
+          var first = $("#graph-search-results .graph-search-item");
+          if (first) { first.click(); }
+        }
+      });
+    }
+    var graphZoomIn = $("#btn-graph-zoom-in");
+    if (graphZoomIn) {
+      graphZoomIn.addEventListener("click", function () {
+        if (!graphView.cy) { return; }
+        var cy = graphView.cy;
+        cy.animate({
+          zoom: Math.min(4, cy.zoom() * 1.35),
+          renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 }
+        }, { duration: 180 });
+      });
+    }
+    var graphZoomOut = $("#btn-graph-zoom-out");
+    if (graphZoomOut) {
+      graphZoomOut.addEventListener("click", function () {
+        if (!graphView.cy) { return; }
+        var cy = graphView.cy;
+        cy.animate({
+          zoom: Math.max(0.2, cy.zoom() / 1.35),
+          renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 }
+        }, { duration: 180 });
+      });
+    }
+    var graphFit = $("#btn-graph-fit");
+    if (graphFit) {
+      graphFit.addEventListener("click", function () {
+        if (!graphView.cy) { return; }
+        graphView.cy.animate({
+          fit: { eles: graphView.cy.elements().not(".filtered-out"), padding: 40 }
+        }, { duration: 250 });
+      });
+    }
     var logRefresh = $("#btn-log-refresh");
     if (logRefresh) { logRefresh.addEventListener("click", loadLogs); }
     var newButton = $("#btn-new");
@@ -6568,6 +6914,22 @@
     var takeButton = $("#btn-take-control");
     if (takeButton) { takeButton.addEventListener("click", doTakeControl); }
     $("#btn-theme").addEventListener("click", toggleTheme);
+    var appearanceBtn = $("#btn-appearance");
+    if (appearanceBtn) {
+      appearanceBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        toggleMenu("#appearance-menu", "#btn-appearance");
+      });
+    }
+    var appearanceMenu = $("#appearance-menu");
+    if (appearanceMenu) {
+      appearanceMenu.addEventListener("click", function (ev) { ev.stopPropagation(); });
+    }
+    $$(".appearance-mode-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        setThemeMode(btn.getAttribute("data-mode"));
+      });
+    });
     var tagSearch = $("#tag-search");
     if (tagSearch) { tagSearch.addEventListener("input", renderTagChips); }
     try {
@@ -6611,12 +6973,64 @@
     }
     $("#global-search-form").addEventListener("submit", function (ev) {
       ev.preventDefault();
-      runSearch();
+      if (state.searchTimer) { window.clearTimeout(state.searchTimer); state.searchTimer = null; }
+      runSearch(true);
     });
     $("#btn-menu").addEventListener("click", toggleNav);
     var backdrop = $("#mobile-backdrop");
     if (backdrop) { backdrop.addEventListener("click", closeNav); }
-    $("#global-search-form").addEventListener("submit", function (ev) { ev.preventDefault(); runSearch(); });
+    var searchInput = $("#global-search");
+    var searchClear = $("#btn-search-clear");
+    if (searchInput) {
+      searchInput.addEventListener("input", function () {
+        if (searchClear) { searchClear.hidden = !searchInput.value; }
+        if (state.searchTimer) { window.clearTimeout(state.searchTimer); state.searchTimer = null; }
+        if (!searchInput.value.trim()) { runSearch(false); return; }
+        if (state.searchKind !== "semantic") {
+          state.searchTimer = window.setTimeout(function () {
+            state.searchTimer = null;
+            runSearch(false);
+          }, 200);
+        }
+      });
+      searchInput.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape" && searchInput.value) {
+          ev.preventDefault();
+          searchInput.value = "";
+          if (searchClear) { searchClear.hidden = true; }
+          runSearch(false);
+        } else if (ev.key === "ArrowDown") {
+          var list = $("#global-results");
+          if (list && list.children.length) {
+            ev.preventDefault();
+            searchInput.blur();
+            selectIndex(0);
+          }
+        }
+      });
+    }
+    if (searchClear) {
+      searchClear.addEventListener("click", function () {
+        if (searchInput) { searchInput.value = ""; searchInput.focus(); }
+        searchClear.hidden = true;
+        runSearch(false);
+      });
+    }
+    $$("#search-mode-tabs .search-mode-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        setSearchKind(btn.getAttribute("data-kind"));
+      });
+    });
+    var searchSecretBtn = $("#btn-search-only-secret");
+    if (searchSecretBtn) {
+      searchSecretBtn.addEventListener("click", function () {
+        state.searchOnlySecret = !state.searchOnlySecret;
+        syncSearchControls();
+        if (searchInput && searchInput.value.trim()) { runSearch(true); }
+      });
+    }
+    var spotlightEsc = $("#btn-spotlight-esc");
+    if (spotlightEsc) { spotlightEsc.addEventListener("click", closeSpotlight); }
     var spotlightInput = $("#spotlight-input");
     var spotlightBox = $("#spotlight");
     if (spotlightBox) {
@@ -6673,11 +7087,7 @@
       window.setTimeout(showExcerptBubble, 10);
     });
     document.addEventListener("scroll", hideExcerptBubble, true);
-    var searchKind = $("#search-kind");
-    if (searchKind) {
-      searchKind.value = state.searchKind;
-      searchKind.addEventListener("change", function () { state.searchKind = searchKind.value; });
-    }
+    syncSearchControls();
     // Arrow keys walk the visible list — folder notes, tag hits or search hits — and the preview
     // beside it follows the selection. Home/End/PageUp/PageDown make long lists quick to cross.
     document.addEventListener("keydown", function (ev) {
@@ -6957,6 +7367,8 @@
   function init() {
     try { state.lang = sessionStorage.getItem(LANG_KEY) || "fa"; } catch (e) { state.lang = "fa"; }
     try { state.theme = localStorage.getItem(THEME_KEY) || "dark"; } catch (e) { state.theme = "dark"; }
+    try { state.preset = validPreset(localStorage.getItem(PRESET_KEY) || "obsidian"); } catch (e) { state.preset = "obsidian"; }
+    try { state.accent = validAccent(localStorage.getItem(ACCENT_KEY) || "cobalt"); } catch (e) { state.accent = "cobalt"; }
     // Dates follow the interface language until the user chooses otherwise (Persian → Jalali).
     try {
       state.calendar = localStorage.getItem(CALENDAR_KEY) ||
@@ -6966,6 +7378,7 @@
     try { setFont(localStorage.getItem(FONT_KEY) || ""); } catch (e) { /* ignore */ }
     try { state.visualDefault = localStorage.getItem(VISUAL_KEY) === "1"; } catch (e) { /* ignore */ }
     applyDirection();
+    renderAppearanceMenu();
     applyTheme();
     iconSetPreference();
     paintIcons();
@@ -7044,6 +7457,17 @@
       state.theme = mode === "light" ? "light" : "dark";
       applyTheme();
       try { localStorage.setItem(THEME_KEY, state.theme); } catch (e) { /* ignore */ }
+    },
+    setAppearance: function (preset, accent) {
+      if (preset) {
+        state.preset = validPreset(preset);
+        try { localStorage.setItem(PRESET_KEY, state.preset); } catch (e) { /* ignore */ }
+      }
+      if (accent) {
+        state.accent = validAccent(accent);
+        try { localStorage.setItem(ACCENT_KEY, state.accent); } catch (e) { /* ignore */ }
+      }
+      applyTheme();
     },
     focusSearch: function () { var box = $("#global-search"); if (box) { box.focus(); } },
     openSettings: openSettings,

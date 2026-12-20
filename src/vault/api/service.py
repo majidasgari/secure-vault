@@ -1311,6 +1311,7 @@ class Service:
                     "path": _api_path(str(node["path"])),
                     "name": str(node["name"]),
                     "emoji": node.get("emoji"),
+                    "type": str(node.get("type") or ""),
                     "degree": int(node.get("degree", 0)),
                 }
                 for node in result.get("nodes", [])

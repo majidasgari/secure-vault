@@ -349,6 +349,8 @@ class SettingsBridge(QObject):
             "lang": i18n.lang if i18n.lang in ("fa", "en") else "fa",
             "dir": "rtl" if i18n.lang != "en" else "ltr",
             "theme": "dark" if theme.is_dark() else "light",
+            "preset": str(self.controller.config.data.get("theme_preset", "obsidian") or "obsidian"),
+            "accent": str(self.controller.config.data.get("accent", "cobalt") or "cobalt"),
             "font": str(self.controller.font_preference() or ""),
             "strings": self.strings(),
             "data": {

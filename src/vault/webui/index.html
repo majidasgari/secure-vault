@@ -6,11 +6,13 @@
   <meta name="color-scheme" content="dark light">
   <script>
     /* The theme is a client preference, not vault data: it lives in localStorage (key shared with
-       app.js: `vault_theme`) so it survives a restart, unlike the session token. Applied here,
-       before the stylesheet paints, so a light-mode user never sees a dark flash. */
+       app.js: `vault_theme`, `vault_theme_preset`, `vault_accent`) so it survives a restart, unlike
+       the session token. Applied here, before the stylesheet paints, so there is never a flash. */
     try {
-      document.documentElement.setAttribute("data-theme",
-        localStorage.getItem("vault_theme") || "dark");
+      var root = document.documentElement;
+      root.setAttribute("data-theme", localStorage.getItem("vault_theme") || "dark");
+      root.setAttribute("data-preset", localStorage.getItem("vault_theme_preset") || "obsidian");
+      root.setAttribute("data-accent", localStorage.getItem("vault_accent") || "cobalt");
     } catch (e) { /* private mode: fall back to the markup default */ }
   </script>
   <title data-i18n="web.title">Secure Vault</title>
@@ -235,7 +237,37 @@
               data-i18n-title="web.menu" data-i18n-aria="web.menu">
         <span class="nav-ic" data-icon="menu" aria-hidden="true"></span>
       </button>
+      <span id="header-title" class="header-title"></span>
       <span class="spacer"></span>
+      <button id="btn-preview" type="button" class="icon-btn" data-i18n-title="preview.toggle"
+              data-i18n-aria="preview.toggle" aria-pressed="true">
+        <span class="nav-ic" data-icon="panel" aria-hidden="true"></span>
+      </button>
+      <div class="appearance-wrap">
+        <button id="btn-appearance" type="button" class="icon-btn header-appearance-btn"
+                aria-haspopup="true" aria-expanded="false"
+                data-i18n-title="appearance.title" data-i18n-aria="appearance.title">
+          <span class="nav-ic" data-icon="palette" aria-hidden="true"></span>
+          <span class="appearance-dot" aria-hidden="true"></span>
+        </button>
+        <div id="appearance-menu" class="appearance-menu" role="dialog" hidden>
+          <div class="appearance-section">
+            <span class="appearance-label" data-i18n="appearance.mode"></span>
+            <div class="appearance-segment" role="radiogroup">
+              <button type="button" class="appearance-mode-btn" data-mode="dark" data-i18n="appearance.dark"></button>
+              <button type="button" class="appearance-mode-btn" data-mode="light" data-i18n="appearance.light"></button>
+            </div>
+          </div>
+          <div class="appearance-section">
+            <span class="appearance-label" data-i18n="appearance.theme"></span>
+            <div id="appearance-presets" class="appearance-presets"></div>
+          </div>
+          <div class="appearance-section">
+            <span class="appearance-label" data-i18n="appearance.accent"></span>
+            <div id="appearance-accents" class="appearance-accents"></div>
+          </div>
+        </div>
+      </div>
       <button id="btn-theme" type="button" class="icon-btn" data-i18n-title="web.theme"
               data-i18n-aria="web.theme">
         <span class="nav-ic" data-icon="theme" aria-hidden="true"></span>
@@ -347,23 +379,23 @@
               </button>
               <div id="note-menu" class="note-menu" hidden>
               <button id="btn-note-learn-top" type="button">
-                <span class="menu-icon" aria-hidden="true">🎓</span>
+                <span class="menu-icon nav-ic" data-icon="learn" aria-hidden="true"></span>
                 <span id="btn-note-learn-label" data-i18n="learn.start"></span>
               </button>
               <button id="btn-note-edit-top" type="button">
-                <span class="menu-icon" aria-hidden="true">✏️</span>
+                <span class="menu-icon nav-ic" data-icon="edit" aria-hidden="true"></span>
                 <span data-i18n="menu.edit"></span>
               </button>
               <button id="btn-note-history-top" type="button">
-                <span class="menu-icon" aria-hidden="true">🕘</span>
+                <span class="menu-icon nav-ic" data-icon="history" aria-hidden="true"></span>
                 <span data-i18n="editor.history"></span>
               </button>
               <button id="btn-note-raw-top" type="button">
-                <span class="menu-icon" aria-hidden="true">📄</span>
+                <span class="menu-icon nav-ic" data-icon="raw" aria-hidden="true"></span>
                 <span data-i18n="web.raw"></span>
               </button>
               <button id="btn-note-download" type="button" data-i18n-title="web.download_title">
-                <span class="menu-icon" aria-hidden="true">⬇️</span>
+                <span class="menu-icon nav-ic" data-icon="download" aria-hidden="true"></span>
                 <span data-i18n="web.download"></span>
               </button>
               <select id="print-orientation" data-i18n-title="web.print_orientation">
@@ -371,23 +403,23 @@
                 <option value="landscape" data-i18n="web.print_landscape"></option>
               </select>
               <button id="btn-note-print" type="button" data-i18n-title="web.print_title">
-                <span class="menu-icon" aria-hidden="true">🖨️</span>
+                <span class="menu-icon nav-ic" data-icon="print" aria-hidden="true"></span>
                 <span data-i18n="web.print"></span>
               </button>
               <button id="btn-note-relations-top" type="button">
-                <span class="menu-icon" aria-hidden="true">🔗</span>
+                <span class="menu-icon nav-ic" data-icon="link" aria-hidden="true"></span>
                 <span data-i18n="relations.title"></span>
               </button>
               <button id="btn-note-emoji" type="button">
-                <span class="menu-icon" aria-hidden="true">🎨</span>
+                <span class="menu-icon nav-ic" data-icon="palette" aria-hidden="true"></span>
                 <span data-i18n="menu.emoji"></span>
               </button>
               <button id="btn-note-rename-top" type="button">
-                <span class="menu-icon" aria-hidden="true">✒️</span>
+                <span class="menu-icon nav-ic" data-icon="rename" aria-hidden="true"></span>
                 <span data-i18n="menu.rename"></span>
               </button>
               <button id="btn-note-delete-top" type="button" class="danger">
-                <span class="menu-icon" aria-hidden="true">🗑</span>
+                <span class="menu-icon nav-ic" data-icon="trash" aria-hidden="true"></span>
                 <span data-i18n="menu.delete"></span>
               </button>
               </div>
@@ -401,16 +433,31 @@
           <div class="editor-toolbar">
             <span id="editor-path" class="muted" dir="auto"></span>
             <span class="spacer"></span>
-            <select id="level-select" hidden>
+            <select id="level-select" class="editor-level" hidden>
               <option value="normal" data-i18n="level.normal"></option>
               <option value="secret" data-i18n="level.secret"></option>
             </select>
-            <button id="btn-visual" type="button" data-i18n="editor.visual"
-                    data-i18n-title="editor.visual_title" aria-pressed="false"></button>
-            <button id="btn-editor-preview" type="button" data-i18n="web.preview"></button>
-            <button id="btn-cancel" type="button" data-i18n="web.cancel"></button>
-            <button id="btn-save" type="button" data-i18n="web.save"></button>
-            <button id="btn-save-back" type="button" class="primary" data-i18n="web.save_back"></button>
+            <button id="btn-visual" type="button" class="editor-icon-btn"
+                    data-i18n-title="editor.visual_title" data-i18n-aria="editor.visual" aria-pressed="false">
+              <span class="nav-ic" data-icon="visual" aria-hidden="true"></span>
+            </button>
+            <button id="btn-editor-preview" type="button" class="editor-icon-btn"
+                    data-i18n-title="web.preview" data-i18n-aria="web.preview" aria-pressed="false">
+              <span class="nav-ic" data-icon="eye" aria-hidden="true"></span>
+            </button>
+            <span class="editor-sep" aria-hidden="true"></span>
+            <button id="btn-cancel" type="button" class="editor-icon-btn"
+                    data-i18n-title="web.cancel" data-i18n-aria="web.cancel">
+              <span class="nav-ic" data-icon="close" aria-hidden="true"></span>
+            </button>
+            <button id="btn-save" type="button" class="editor-icon-btn"
+                    data-i18n-title="web.save" data-i18n-aria="web.save">
+              <span class="nav-ic" data-icon="save" aria-hidden="true"></span>
+            </button>
+            <button id="btn-save-back" type="button" class="editor-icon-btn primary"
+                    data-i18n-title="web.save_back" data-i18n-aria="web.save_back">
+              <span class="nav-ic" data-icon="check" aria-hidden="true"></span>
+            </button>
           </div>
           <div id="dirty-indicator" class="dirty" hidden data-i18n="editor.unsaved_title"></div>
           <div class="edit-split">
@@ -431,14 +478,38 @@
         </div>
 
         <div id="view-graph" class="view-pane" hidden>
-          <div class="view-head">
+          <div class="view-head graph-head">
             <nav class="breadcrumbs"><span class="crumb current" data-i18n="graph.title"></span></nav>
             <span id="graph-count" class="meta"></span>
-            <button id="btn-graph-reset" type="button" class="graph-reset" data-i18n="graph.reset"></button>
+            <div class="graph-toolbar">
+              <div class="graph-search-wrap">
+                <input id="graph-search" type="search" class="graph-search" dir="auto"
+                       autocomplete="off" data-i18n-placeholder="graph.search_placeholder">
+                <div id="graph-search-results" class="graph-search-results" hidden></div>
+              </div>
+              <select id="graph-layout" class="graph-select" aria-label="Layout">
+                <option value="fcose" data-i18n="graph.layout_fcose"></option>
+                <option value="concentric" data-i18n="graph.layout_concentric"></option>
+                <option value="breadthfirst" data-i18n="graph.layout_breadthfirst"></option>
+                <option value="circle" data-i18n="graph.layout_circle"></option>
+              </select>
+              <select id="graph-rel-filter" class="graph-select" aria-label="Relation filter">
+                <option value="" data-i18n="graph.all_relations"></option>
+              </select>
+              <button id="btn-graph-edge-labels" type="button" class="graph-toggle" aria-pressed="false" data-i18n="graph.edge_labels"></button>
+              <button id="btn-graph-show-all" type="button" class="graph-toggle graph-toggle--accent" hidden data-i18n="graph.show_all"></button>
+              <button id="btn-graph-reset" type="button" class="graph-reset" data-i18n="graph.reset"></button>
+            </div>
           </div>
-          <p class="muted small" data-i18n="graph.hint"></p>
+          <div id="graph-legend" class="graph-legend" hidden></div>
           <p id="graph-empty" class="muted" data-i18n="graph.empty" hidden></p>
           <div id="graph-canvas" class="graph-canvas">
+            <div id="cy-container" class="cy-container"></div>
+            <div id="graph-controls" class="graph-controls">
+              <button id="btn-graph-zoom-in" type="button" class="graph-ctrl-btn" data-i18n-title="graph.zoom_in" aria-label="+">+</button>
+              <button id="btn-graph-zoom-out" type="button" class="graph-ctrl-btn" data-i18n-title="graph.zoom_out" aria-label="-">−</button>
+              <button id="btn-graph-fit" type="button" class="graph-ctrl-btn" data-i18n-title="graph.fit" aria-label="Fit">⌖</button>
+            </div>
             <div id="graph-info" class="graph-info" hidden></div>
           </div>
         </div>
@@ -516,21 +587,48 @@
           <p class="about-foot muted" data-i18n="about.offline"></p>
         </div>
 
-        <div id="view-search" class="view-pane" hidden>
-          <nav class="breadcrumbs"><span id="search-crumbs"></span></nav>
-          <form id="global-search-form" class="side-search" role="search">
-            <select id="search-kind" class="kind-select" data-i18n-title="web.search_kind">
-              <option value="filenames" data-i18n="web.filenames"></option>
-              <option value="text" data-i18n="web.text"></option>
-              <option value="semantic" data-i18n="web.semantic"></option>
-            </select>
-            <input id="global-search" type="search" autocomplete="off" dir="auto"
-                   data-i18n-placeholder="web.global_search_placeholder">
-            <button id="btn-global-search" type="submit" data-i18n="search.button"></button>
+        <div id="view-search" class="view-pane search-view" hidden>
+          <form id="global-search-form" class="search-hero" role="search">
+            <div class="search-box">
+              <span class="search-box__icon nav-ic" data-icon="search" aria-hidden="true"></span>
+              <input id="global-search" type="search" autocomplete="off" dir="auto"
+                     data-i18n-placeholder="web.global_search_placeholder">
+              <button id="btn-search-clear" type="button" class="search-box__clear" hidden
+                      data-i18n-title="web.clear_selection" data-i18n-aria="web.clear_selection">
+                <span class="nav-ic" data-icon="close" aria-hidden="true"></span>
+              </button>
+              <button id="btn-global-search" type="submit" class="search-box__submit primary"
+                      data-i18n="search.button"></button>
+            </div>
+            <div class="search-controls">
+              <div id="search-mode-tabs" class="search-modes" role="tablist" data-i18n-aria="web.search_kind">
+                <button type="button" class="search-mode-btn is-active" data-kind="filenames" role="tab" aria-selected="true">
+                  <span class="nav-ic" data-icon="folder" aria-hidden="true"></span>
+                  <span data-i18n="web.filenames"></span>
+                </button>
+                <button type="button" class="search-mode-btn" data-kind="text" role="tab" aria-selected="false">
+                  <span class="nav-ic" data-icon="logs" aria-hidden="true"></span>
+                  <span data-i18n="web.text"></span>
+                </button>
+                <button type="button" class="search-mode-btn" data-kind="semantic" role="tab" aria-selected="false">
+                  <span class="nav-ic" data-icon="semantic" aria-hidden="true"></span>
+                  <span data-i18n="web.semantic"></span>
+                </button>
+              </div>
+              <button id="btn-search-only-secret" type="button" class="search-filter-chip"
+                      aria-pressed="false" data-i18n-title="search.fields_hint">
+                <span class="nav-ic" data-icon="lock" aria-hidden="true"></span>
+                <span data-i18n="search.only_secret"></span>
+              </button>
+              <span id="search-status" class="search-status muted"></span>
+            </div>
           </form>
-          <h2 id="search-heading"></h2>
-          <p id="search-status" class="muted"></p>
-          <ul id="global-results" class="results" role="listbox" tabindex="0"></ul>
+          <div id="search-empty-state" class="search-empty">
+            <span class="search-empty__icon nav-ic" data-icon="search" aria-hidden="true"></span>
+            <p class="search-empty__text" data-i18n="web.search_in_sidebar"></p>
+            <p id="search-fields-hint" class="search-empty__sub muted" data-i18n="search.fields_hint"></p>
+          </div>
+          <ul id="global-results" class="results search-results" role="listbox" tabindex="0"></ul>
         </div>
 
         <div id="view-learn" class="view-pane" hidden>
@@ -570,11 +668,15 @@
           <span id="side-title" class="preview-title">پیش‌نمایش</span>
           <span id="preview-level" class="badge" hidden></span>
           <span class="spacer"></span>
-          <button id="btn-pin-preview" type="button" class="icon-btn preview-pin" role="switch"
+          <button id="btn-pin-preview" type="button" class="preview-icon-btn preview-pin" role="switch"
                   aria-checked="true" data-i18n-title="preview.unpin"
-                  data-i18n-aria="preview.unpin">📌</button>
-          <button id="btn-preview-close" type="button" class="icon-btn"
-                  data-i18n-title="preview.collapse" data-i18n-aria="preview.collapse">✕</button>
+                  data-i18n-aria="preview.unpin">
+            <span class="nav-ic" data-icon="pin" aria-hidden="true"></span>
+          </button>
+          <button id="btn-preview-close" type="button" class="preview-icon-btn"
+                  data-i18n-title="preview.collapse" data-i18n-aria="preview.collapse">
+            <span class="nav-ic" data-icon="close" aria-hidden="true"></span>
+          </button>
         </div>
         <div id="toc-pane" class="toc-pane" hidden>
           <ul id="toc-list" class="toc-list"></ul>
@@ -602,10 +704,6 @@
     </main>
 
     <footer class="statusbar">
-      <button id="btn-preview" type="button" class="foot-btn" data-i18n-title="preview.toggle"
-              data-i18n-aria="preview.toggle" aria-pressed="true">
-        <span class="nav-ic" data-icon="panel" aria-hidden="true"></span>
-      </button>
       <span id="activity-banner" class="activity-banner" hidden></span>
       <span id="foot-lock"></span>
       <span id="foot-files"></span>
@@ -620,10 +718,16 @@
 
   <div id="spotlight" class="spotlight" hidden>
     <div class="spotlight-box" role="dialog" aria-modal="true" aria-label="">
-      <input id="spotlight-input" type="search" autocomplete="off" dir="auto"
-             data-i18n-placeholder="spotlight.placeholder">
+      <div class="spotlight-head">
+        <span class="spotlight-head__icon nav-ic" data-icon="search" aria-hidden="true"></span>
+        <input id="spotlight-input" type="search" autocomplete="off" dir="auto"
+               data-i18n-placeholder="spotlight.placeholder">
+        <button id="btn-spotlight-esc" type="button" class="spotlight-esc" tabindex="-1">Esc</button>
+      </div>
       <ul id="spotlight-results" class="spotlight-results" role="listbox"></ul>
-      <p class="spotlight-hint muted small" data-i18n="spotlight.hint"></p>
+      <div class="spotlight-foot">
+        <p class="spotlight-hint muted small" data-i18n="spotlight.hint"></p>
+      </div>
     </div>
   </div>
 

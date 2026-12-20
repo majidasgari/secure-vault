@@ -213,6 +213,13 @@ class ShellWindow(QMainWindow):
         self._js("window.vaultShellApp && window.vaultShellApp.setIconSet(%s)" % json.dumps(chosen))
         return chosen
 
+    def set_appearance(self, preset: str, accent: str) -> None:
+        """Apply the saved theme preset and accent color to the page."""
+        self._js(
+            "window.vaultShellApp && window.vaultShellApp.setAppearance(%s, %s)"
+            % (json.dumps(preset or "obsidian"), json.dumps(accent or "cobalt"))
+        )
+
     def set_calendar(self, mode: str) -> None:
         """Apply the application's calendar choice to the page."""
         self._js(
@@ -279,6 +286,10 @@ class ShellWindow(QMainWindow):
             )
         )
         self.set_icon_set(str(self.controller.config.data.get("icon_set", "line")))
+        self.set_appearance(
+            str(self.controller.config.data.get("theme_preset", "obsidian") or "obsidian"),
+            str(self.controller.config.data.get("accent", "cobalt") or "cobalt"),
+        )
         self._push_chrome()
 
     def _poll_dirty(self) -> None:
@@ -364,6 +375,14 @@ class ShellWindow(QMainWindow):
             if mode in ("dark", "light", "system"):
                 QTimer.singleShot(0, lambda: self.controller.set_theme(mode))
             return {"ok": mode in ("dark", "light", "system")}
+        if name == "appearance":
+            preset = str(args.get("preset") or "")
+            accent = str(args.get("accent") or "")
+            if preset:
+                self.controller.set_ui_option("theme_preset", preset)
+            if accent:
+                self.controller.set_ui_option("accent", accent)
+            return {"ok": True}
         if name == "get_recents":
             items = self.controller.config.data.get("recents") or []
             if not isinstance(items, list):
