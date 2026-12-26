@@ -9,6 +9,7 @@ re-encrypts the database back into ``secure.store``; on close the decrypted file
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import re
 import sqlite3
@@ -19,6 +20,7 @@ from typing import Any, Iterable
 from ..config import runtime_dir as default_runtime_dir
 from ..errors import NotFound
 from ..util import atomic_write_bytes, normalize_fa, now_ms, process_alive, sha256_hex
+from . import chats as chats_mod
 from .crypto import decrypt_blob, encrypt_blob
 
 STORE_FILENAME = "secure.store"
@@ -94,6 +96,29 @@ CREATE TABLE IF NOT EXISTS file_notes(
   file_id INTEGER PRIMARY KEY, note_text TEXT NOT NULL, updated_at INTEGER);
 CREATE TABLE IF NOT EXISTS vectors(
   file_id INTEGER PRIMARY KEY, model TEXT NOT NULL, dim INTEGER NOT NULL, vec BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS chats(
+  chat_id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  chat_time INTEGER NOT NULL,
+  source TEXT NOT NULL DEFAULT '',
+  project TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  messages_json TEXT NOT NULL,
+  message_count INTEGER NOT NULL DEFAULT 0,
+  has_thinking INTEGER NOT NULL DEFAULT 0,
+  preview TEXT NOT NULL DEFAULT '',
+  blob_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chats_time ON chats(chat_time DESC);
+CREATE INDEX IF NOT EXISTS idx_chats_source ON chats(source);
+CREATE INDEX IF NOT EXISTS idx_chats_project ON chats(project);
+CREATE VIRTUAL TABLE IF NOT EXISTS fts_chats USING fts5(
+  title, body, thinking, source, project, tags, chat_id UNINDEXED,
+  tokenize="unicode61 remove_diacritics 2"
+);
 """
 
 
@@ -141,8 +166,62 @@ class SecureStore:
         conn.execute("PRAGMA journal_mode=DELETE")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.executescript(_SCHEMA)
+        cls._migrate_chats(conn)
         conn.commit()
         return conn
+
+    @staticmethod
+    def _migrate_chats(conn: sqlite3.Connection) -> None:
+        """Upgrade pre-project ``chats`` and ``fts_chats`` tables in place (idempotent)."""
+        cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(chats)").fetchall()}
+        if cols and "project" not in cols:
+            conn.execute("ALTER TABLE chats ADD COLUMN project TEXT NOT NULL DEFAULT ''")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_chats_project ON chats(project)")
+        fts_cols = {
+            str(r["name"]) for r in conn.execute("PRAGMA table_info(fts_chats)").fetchall()
+        }
+        if fts_cols and "project" not in fts_cols:
+            conn.execute("DROP TABLE fts_chats")
+            conn.execute(
+                "CREATE VIRTUAL TABLE fts_chats USING fts5("
+                "title, body, thinking, source, project, tags, chat_id UNINDEXED, "
+                'tokenize="unicode61 remove_diacritics 2")'
+            )
+            rows = conn.execute("SELECT * FROM chats").fetchall()
+            for row in rows:
+                cid = str(row["chat_id"])
+                try:
+                    msgs = json.loads(str(row["messages_json"] or "[]"))
+                    if not isinstance(msgs, list):
+                        msgs = []
+                except ValueError:
+                    msgs = []
+                try:
+                    tags = json.loads(str(row["tags_json"] or "[]"))
+                    if not isinstance(tags, list):
+                        tags = []
+                except ValueError:
+                    tags = []
+                fields = chats_mod.chat_search_fields(
+                    str(row["title"]),
+                    msgs,
+                    str(row["source"] or ""),
+                    [str(t) for t in tags],
+                    str(row["project"] or ""),
+                )
+                conn.execute(
+                    "INSERT INTO fts_chats(title, body, thinking, source, project, tags, chat_id) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (
+                        fields["title"],
+                        fields["body"],
+                        fields["thinking"],
+                        fields["source"],
+                        fields["project"],
+                        fields["tags"],
+                        cid,
+                    ),
+                )
 
     @classmethod
     def create_new(
@@ -444,6 +523,507 @@ class SecureStore:
         self._dirty = True
         self._conn.commit()
         return rows
+
+    # ---------------------------------------------------------------------- chats
+    @staticmethod
+    def _chat_summary(row: sqlite3.Row) -> dict[str, Any]:
+        tags_raw = str(row["tags_json"] or "[]")
+        try:
+            tags = json.loads(tags_raw)
+            if not isinstance(tags, list):
+                tags = []
+        except ValueError:
+            tags = []
+        return {
+            "id": str(row["chat_id"]),
+            "title": str(row["title"]),
+            "chat_time": int(row["chat_time"]),
+            "source": str(row["source"] or ""),
+            "project": str(row["project"] or "") if "project" in row.keys() else "",
+            "model": str(row["model"] or ""),
+            "tags": [str(t) for t in tags],
+            "message_count": int(row["message_count"] or 0),
+            "has_thinking": bool(row["has_thinking"]),
+            "preview": str(row["preview"] or ""),
+            "blob_id": str(row["blob_id"]) if row["blob_id"] else None,
+            "created_at": int(row["created_at"]),
+            "updated_at": int(row["updated_at"]),
+        }
+
+    @classmethod
+    def _chat_full(cls, row: sqlite3.Row) -> dict[str, Any]:
+        out = cls._chat_summary(row)
+        raw_msgs = str(row["messages_json"] or "[]")
+        try:
+            messages = json.loads(raw_msgs)
+            if not isinstance(messages, list):
+                messages = []
+        except ValueError:
+            messages = []
+        out["messages"] = messages
+        return out
+
+    def _index_chat_row(
+        self,
+        chat_id: str,
+        title: str,
+        messages: list[dict[str, Any]],
+        source: str,
+        tags: list[str],
+        project: str = "",
+    ) -> None:
+        assert self._conn is not None
+        fields = chats_mod.chat_search_fields(title, messages, source, tags, project)
+        self._conn.execute("DELETE FROM fts_chats WHERE chat_id=?", (chat_id,))
+        self._conn.execute(
+            "INSERT INTO fts_chats(title, body, thinking, source, project, tags, chat_id) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (
+                fields["title"],
+                fields["body"],
+                fields["thinking"],
+                fields["source"],
+                fields["project"],
+                fields["tags"],
+                chat_id,
+            ),
+        )
+
+    def upsert_chat(self, record: dict[str, Any]) -> dict[str, Any]:
+        """Insert or update a chat log row and refresh its FTS5 entry."""
+        if self._conn is None:
+            raise NotFound("store_closed")
+        cid = str(record["id"])
+        title = str(record["title"])
+        chat_time = int(record["chat_time"])
+        source = str(record.get("source") or "")
+        project = str(record.get("project") or "")
+        model = str(record.get("model") or "")
+        tags = [str(t) for t in (record.get("tags") or [])]
+        messages = list(record.get("messages") or [])
+        message_count = len(messages)
+        has_thinking = 1 if any(bool(m.get("thinking")) for m in messages) else 0
+        preview = chats_mod.build_preview(messages)
+        blob_id = str(record["blob_id"]) if record.get("blob_id") else None
+        created_at = int(record.get("created_at") or now_ms())
+        updated_at = int(record.get("updated_at") or created_at)
+        tags_json = json.dumps(tags, ensure_ascii=False)
+        messages_json = json.dumps(messages, ensure_ascii=False)
+
+        self._conn.execute(
+            "INSERT INTO chats("
+            "  chat_id, title, chat_time, source, project, model, tags_json, messages_json, "
+            "  message_count, has_thinking, preview, blob_id, created_at, updated_at"
+            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(chat_id) DO UPDATE SET "
+            "  title=excluded.title, chat_time=excluded.chat_time, "
+            "  source=excluded.source, project=excluded.project, model=excluded.model, "
+            "  tags_json=excluded.tags_json, messages_json=excluded.messages_json, "
+            "  message_count=excluded.message_count, has_thinking=excluded.has_thinking, "
+            "  preview=excluded.preview, blob_id=excluded.blob_id, "
+            "  updated_at=excluded.updated_at",
+            (
+                cid,
+                title,
+                chat_time,
+                source,
+                project,
+                model,
+                tags_json,
+                messages_json,
+                message_count,
+                has_thinking,
+                preview,
+                blob_id,
+                created_at,
+                updated_at,
+            ),
+        )
+        self._index_chat_row(cid, title, messages, source, tags, project)
+        self._dirty = True
+        self._conn.commit()
+        row = self._conn.execute("SELECT * FROM chats WHERE chat_id=?", (cid,)).fetchone()
+        assert row is not None
+        return self._chat_full(row)
+
+    def get_chat(self, chat_id: str) -> dict[str, Any] | None:
+        """Return a single full chat dict (including messages) or None."""
+        if self._conn is None:
+            return None
+        row = self._conn.execute(
+            "SELECT * FROM chats WHERE chat_id=?", (str(chat_id),)
+        ).fetchone()
+        return self._chat_full(row) if row is not None else None
+
+    @staticmethod
+    def _chat_matches_filters(
+        summary: dict[str, Any],
+        *,
+        source: str | None = None,
+        project: str | None = None,
+        model: str | None = None,
+        tag: str | None = None,
+        has_thinking: bool | None = None,
+        from_time: int | None = None,
+        to_time: int | None = None,
+    ) -> bool:
+        if source:
+            want_src = normalize_fa(source).casefold()
+            if normalize_fa(summary["source"]).casefold() != want_src:
+                return False
+        if project:
+            if project == "__none__":
+                if str(summary.get("project") or "").strip():
+                    return False
+            else:
+                want_proj = normalize_fa(project).casefold()
+                if normalize_fa(str(summary.get("project") or "")).casefold() != want_proj:
+                    return False
+        if model:
+            want_mod = normalize_fa(model).casefold()
+            if normalize_fa(str(summary.get("model") or "")).casefold() != want_mod:
+                return False
+        if tag:
+            want_tag = normalize_fa(tag).casefold()
+            have_tags = {normalize_fa(t).casefold() for t in summary["tags"]}
+            if want_tag not in have_tags:
+                return False
+        if has_thinking is not None:
+            if bool(summary.get("has_thinking")) != bool(has_thinking):
+                return False
+        if from_time is not None and int(summary["chat_time"]) < int(from_time):
+            return False
+        if to_time is not None and int(summary["chat_time"]) > int(to_time):
+            return False
+        return True
+
+    @staticmethod
+    def _sort_chats(items: list[dict[str, Any]], sort: str) -> list[dict[str, Any]]:
+        mode = str(sort or "time_desc").strip().lower()
+        if mode == "time_asc":
+            return sorted(items, key=lambda c: (int(c["chat_time"]), int(c.get("updated_at") or 0)))
+        if mode == "messages_desc":
+            return sorted(items, key=lambda c: (-int(c.get("message_count") or 0), -int(c["chat_time"])))
+        if mode == "title_asc":
+            return sorted(items, key=lambda c: (normalize_fa(str(c.get("title") or "")).casefold(), -int(c["chat_time"])))
+        if mode == "relevance":
+            return items
+        # default: time_desc
+        return sorted(items, key=lambda c: (-int(c["chat_time"]), -int(c.get("updated_at") or 0)))
+
+    def list_chats(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        source: str | None = None,
+        project: str | None = None,
+        model: str | None = None,
+        tag: str | None = None,
+        has_thinking: bool | None = None,
+        from_time: int | None = None,
+        to_time: int | None = None,
+        sort: str = "time_desc",
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Return lightweight chat summaries sorted & filtered, plus total count."""
+        if self._conn is None:
+            return [], 0
+        rows = self._conn.execute(
+            "SELECT chat_id, title, chat_time, source, project, model, tags_json, "
+            "message_count, has_thinking, preview, blob_id, created_at, updated_at "
+            "FROM chats ORDER BY chat_time DESC, updated_at DESC"
+        ).fetchall()
+        matched: list[dict[str, Any]] = []
+        for row in rows:
+            summary = self._chat_summary(row)
+            if self._chat_matches_filters(
+                summary,
+                source=source,
+                project=project,
+                model=model,
+                tag=tag,
+                has_thinking=has_thinking,
+                from_time=from_time,
+                to_time=to_time,
+            ):
+                matched.append(summary)
+        matched = self._sort_chats(matched, sort if sort != "relevance" else "time_desc")
+        total = len(matched)
+        start = max(0, int(offset))
+        end = start + max(1, int(limit))
+        return matched[start:end], total
+
+    def chat_sources(self) -> list[dict[str, Any]]:
+        """Return distinct non-empty chat sources with counts."""
+        if self._conn is None:
+            return []
+        rows = self._conn.execute(
+            "SELECT source, COUNT(*) AS n FROM chats "
+            "WHERE source != '' GROUP BY source ORDER BY n DESC, source ASC"
+        ).fetchall()
+        return [{"source": str(r["source"]), "count": int(r["n"])} for r in rows]
+
+    def chat_facets(self) -> dict[str, list[dict[str, Any]]]:
+        """Return facet counts for sources, projects, models, and tags."""
+        if self._conn is None:
+            return {"sources": [], "projects": [], "models": [], "tags": []}
+        rows = self._conn.execute(
+            "SELECT source, project, model, tags_json FROM chats"
+        ).fetchall()
+        sources: dict[str, int] = {}
+        projects: dict[str, int] = {}
+        models: dict[str, int] = {}
+        tags: dict[str, int] = {}
+        for r in rows:
+            src = str(r["source"] or "").strip()
+            if src:
+                sources[src] = sources.get(src, 0) + 1
+            proj = str(r["project"] or "").strip() if "project" in r.keys() else ""
+            if proj:
+                projects[proj] = projects.get(proj, 0) + 1
+            mod = str(r["model"] or "").strip()
+            if mod:
+                models[mod] = models.get(mod, 0) + 1
+            try:
+                t_list = json.loads(str(r["tags_json"] or "[]"))
+                if isinstance(t_list, list):
+                    for tg in t_list:
+                        t_clean = str(tg or "").strip()
+                        if t_clean:
+                            tags[t_clean] = tags.get(t_clean, 0) + 1
+            except ValueError:
+                pass
+
+        def _fmt(bucket: dict[str, int]) -> list[dict[str, Any]]:
+            return [
+                {"name": name, "count": count}
+                for name, count in sorted(bucket.items(), key=lambda kv: (-kv[1], kv[0].casefold()))
+            ]
+
+        return {
+            "sources": _fmt(sources),
+            "projects": _fmt(projects),
+            "models": _fmt(models),
+            "tags": _fmt(tags),
+        }
+
+    def delete_chat(self, chat_id: str) -> bool:
+        """Delete a chat and its FTS5 index row; returns True when removed."""
+        if self._conn is None:
+            return False
+        cid = str(chat_id)
+        cur = self._conn.execute("DELETE FROM chats WHERE chat_id=?", (cid,))
+        self._conn.execute("DELETE FROM fts_chats WHERE chat_id=?", (cid,))
+        removed = int(cur.rowcount or 0) > 0
+        if removed:
+            self._dirty = True
+        self._conn.commit()
+        return removed
+
+    def delete_chats(self, chat_ids: list[str]) -> list[str]:
+        """Delete multiple chats in one transaction; return the IDs actually removed."""
+        if self._conn is None or not chat_ids:
+            return []
+        unique = list(dict.fromkeys(str(cid) for cid in chat_ids if str(cid)))
+        if not unique:
+            return []
+        marks = ",".join("?" for _ in unique)
+        existing = [
+            str(r["chat_id"])
+            for r in self._conn.execute(
+                f"SELECT chat_id FROM chats WHERE chat_id IN ({marks})", unique
+            ).fetchall()
+        ]
+        if not existing:
+            return []
+        ex_marks = ",".join("?" for _ in existing)
+        self._conn.execute(f"DELETE FROM chats WHERE chat_id IN ({ex_marks})", existing)
+        self._conn.execute(f"DELETE FROM fts_chats WHERE chat_id IN ({ex_marks})", existing)
+        self._dirty = True
+        self._conn.commit()
+        return existing
+
+    def search_chats(
+        self,
+        query: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        source: str | None = None,
+        project: str | None = None,
+        model: str | None = None,
+        tag: str | None = None,
+        has_thinking: bool | None = None,
+        include_thinking: bool = True,
+        from_time: int | None = None,
+        to_time: int | None = None,
+        sort: str = "relevance",
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Search encrypted chats via FTS5 prefix tokens with substring fallback and pagination."""
+        if self._conn is None:
+            return [], 0
+        normalized = normalize_fa(query)
+        tokens = [tok for tok in normalized.split(" ") if tok]
+        if not tokens:
+            return [], 0
+        token_expr = " ".join('"' + tok.replace('"', '""') + '"*' for tok in tokens)
+        if include_thinking:
+            match = token_expr
+        else:
+            match = f"{{title body source project tags}} : ({token_expr})"
+
+        hits: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        try:
+            rows = self._conn.execute(
+                "SELECT chat_id, bm25(fts_chats, 5.0, 2.0, 1.0, 2.0, 2.5, 2.0) AS score "
+                "FROM fts_chats WHERE fts_chats MATCH ? ORDER BY score LIMIT 1000",
+                (match,),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            rows = []
+
+        for hit in rows:
+            cid = str(hit["chat_id"])
+            if cid in seen:
+                continue
+            full_row = self._conn.execute(
+                "SELECT * FROM chats WHERE chat_id=?", (cid,)
+            ).fetchone()
+            if full_row is None:
+                continue
+            full = self._chat_full(full_row)
+            if not self._chat_matches_filters(
+                full,
+                source=source,
+                project=project,
+                model=model,
+                tag=tag,
+                has_thinking=has_thinking,
+                from_time=from_time,
+                to_time=to_time,
+            ):
+                continue
+            match_info = chats_mod.find_chat_match(
+                full["title"],
+                full["messages"],
+                full["source"],
+                full["tags"],
+                query,
+                include_thinking=include_thinking,
+                project=full["project"],
+            )
+            seen.add(cid)
+            hits.append(
+                {
+                    "id": full["id"],
+                    "title": full["title"],
+                    "chat_time": full["chat_time"],
+                    "source": full["source"],
+                    "project": full["project"],
+                    "model": full["model"],
+                    "tags": full["tags"],
+                    "message_count": full["message_count"],
+                    "has_thinking": full["has_thinking"],
+                    "preview": full["preview"],
+                    "updated_at": full["updated_at"],
+                    "score": float(hit["score"]),
+                    **match_info,
+                }
+            )
+
+        # Substring fallback for infix terms / identifiers that FTS5 prefix match misses.
+        needle = normalized.casefold()
+        tok_low = [tok.casefold() for tok in tokens]
+        all_rows = self._conn.execute(
+            "SELECT * FROM chats ORDER BY chat_time DESC, updated_at DESC"
+        ).fetchall()
+        for full_row in all_rows:
+            cid = str(full_row["chat_id"])
+            if cid in seen:
+                continue
+            full = self._chat_full(full_row)
+            if not self._chat_matches_filters(
+                full,
+                source=source,
+                project=project,
+                model=model,
+                tag=tag,
+                has_thinking=has_thinking,
+                from_time=from_time,
+                to_time=to_time,
+            ):
+                continue
+            parts = [full["title"], full["source"], full["project"], " ".join(full["tags"])]
+            for msg in full["messages"]:
+                if msg.get("content"):
+                    parts.append(str(msg["content"]))
+                if include_thinking and msg.get("thinking"):
+                    parts.append(str(msg["thinking"]))
+            haystack = normalize_fa("\n".join(parts)).casefold()
+            if needle in haystack or all(tok in haystack for tok in tok_low):
+                match_info = chats_mod.find_chat_match(
+                    full["title"],
+                    full["messages"],
+                    full["source"],
+                    full["tags"],
+                    query,
+                    include_thinking=include_thinking,
+                    project=full["project"],
+                )
+                seen.add(cid)
+                hits.append(
+                    {
+                        "id": full["id"],
+                        "title": full["title"],
+                        "chat_time": full["chat_time"],
+                        "source": full["source"],
+                        "project": full["project"],
+                        "model": full["model"],
+                        "tags": full["tags"],
+                        "message_count": full["message_count"],
+                        "has_thinking": full["has_thinking"],
+                        "preview": full["preview"],
+                        "updated_at": full["updated_at"],
+                        "score": 0.0,
+                        **match_info,
+                    }
+                )
+
+        hits = self._sort_chats(hits, sort)
+        total = len(hits)
+        start = max(0, int(offset))
+        end = start + max(1, int(limit))
+        return hits[start:end], total
+
+    def all_chats_raw(self) -> list[dict[str, Any]]:
+        """Return every full chat record (used by journal migration and reindex)."""
+        if self._conn is None:
+            return []
+        rows = self._conn.execute(
+            "SELECT * FROM chats ORDER BY chat_time DESC, updated_at DESC"
+        ).fetchall()
+        return [self._chat_full(r) for r in rows]
+
+    def reindex_chats(self) -> int:
+        """Rebuild ``fts_chats`` from every row in ``chats``."""
+        if self._conn is None:
+            return 0
+        self._conn.execute("DELETE FROM fts_chats")
+        rows = self._conn.execute("SELECT * FROM chats").fetchall()
+        for row in rows:
+            full = self._chat_full(row)
+            self._index_chat_row(
+                full["id"],
+                full["title"],
+                full["messages"],
+                full["source"],
+                full["tags"],
+                full["project"],
+            )
+        self._dirty = True
+        self._conn.commit()
+        return len(rows)
 
     def vacuum(self) -> None:
         """Compact the decrypted database (reclaims the pages left by rewritten rows)."""

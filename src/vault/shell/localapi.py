@@ -150,6 +150,8 @@ class LocalAPI:
         arg = lambda name: (query.get(name) or [None])[0]  # noqa: E731 - tiny helper
         if path == "/api/session":
             return self.api.session_info()
+        if path == "/api/session/web-config":
+            return json_response(200, {"ok": True, "remote_web": False})
         if path == "/api/i18n":
             return self.api.i18n(arg("lang"))
         if path == "/api/index":

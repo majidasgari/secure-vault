@@ -178,6 +178,11 @@
             <span class="nav-ic" data-icon="clock" aria-hidden="true"></span>
             <span data-i18n="recents.title"></span>
           </button>
+          <button type="button" class="nav-item" data-nav="chats">
+            <span class="nav-ic" data-icon="chat" aria-hidden="true"></span>
+            <span data-i18n="chats.title"></span>
+            <span id="chats-nav-count" class="nav-count" hidden></span>
+          </button>
           <button type="button" class="nav-item" data-nav="tags">
             <span class="nav-ic" data-icon="tag" aria-hidden="true"></span>
             <span data-i18n="web.tags_heading"></span>
@@ -336,6 +341,123 @@
           <h1 data-i18n="recents.title"></h1>
           <p id="recents-empty" class="muted" data-i18n="recents.empty" hidden></p>
           <ul id="recents-list" class="notes-list" role="listbox" tabindex="0"></ul>
+        </div>
+
+        <div id="view-chats" class="view-pane chats-view" hidden>
+          <div class="view-head chats-head">
+            <nav class="breadcrumbs"><span class="crumb current" data-i18n="chats.title"></span></nav>
+            <span id="chats-total" class="meta"></span>
+            <span class="spacer"></span>
+            <button id="btn-chats-select-page" type="button" class="chats-select-btn"
+                    data-i18n="chats.select_page"></button>
+            <button id="btn-chat-new" type="button" class="primary chats-new-btn">
+              <span class="nav-ic" data-icon="plus" aria-hidden="true"></span>
+              <span data-i18n="chats.new"></span>
+            </button>
+          </div>
+          <div id="chats-bulk-bar" class="chats-bulk-bar" hidden>
+            <span id="chats-selected-count" class="chats-selected-count"></span>
+            <span class="spacer"></span>
+            <button id="btn-chats-bulk-delete" type="button" class="danger"
+                    data-i18n="chats.delete_selected"></button>
+            <button id="btn-chats-clear-sel" type="button"
+                    data-i18n="web.clear_selection"></button>
+          </div>
+          <div class="chats-panel">
+            <div class="chats-search-row">
+              <form id="chats-search-form" class="search-box" role="search">
+                <span class="search-box__icon nav-ic" data-icon="search" aria-hidden="true"></span>
+                <input id="chats-search" type="search" dir="auto" autocomplete="off"
+                       data-i18n-placeholder="chats.search_placeholder">
+                <button id="btn-chats-search-clear" type="button" class="search-box__clear" hidden
+                        data-i18n-title="web.clear_selection" data-i18n-aria="web.clear_selection">
+                  <span class="nav-ic" data-icon="close" aria-hidden="true"></span>
+                </button>
+                <button id="btn-chats-search-submit" type="submit" class="search-box__submit primary"
+                        data-i18n="search.button"></button>
+              </form>
+              <button id="btn-chats-search-thinking" type="button" class="search-filter-chip is-active"
+                      aria-pressed="true" data-i18n="chats.search_thinking"></button>
+              <select id="chats-sort" class="chat-filter-select" data-i18n-title="chats.sort_label"
+                      data-i18n-aria="chats.sort_label">
+                <option value="time_desc" data-i18n="chats.sort_time_desc"></option>
+                <option value="time_asc" data-i18n="chats.sort_time_asc"></option>
+                <option value="messages_desc" data-i18n="chats.sort_messages_desc"></option>
+                <option value="title_asc" data-i18n="chats.sort_title_asc"></option>
+              </select>
+            </div>
+            <div class="chats-filter-bar">
+              <select id="chats-filter-project" class="chat-filter-select"
+                      data-i18n-title="chats.filter_project" data-i18n-aria="chats.filter_project"></select>
+              <select id="chats-filter-source" class="chat-filter-select"
+                      data-i18n-title="chats.filter_source" data-i18n-aria="chats.filter_source"></select>
+              <select id="chats-filter-model" class="chat-filter-select"
+                      data-i18n-title="chats.filter_model" data-i18n-aria="chats.filter_model"></select>
+              <select id="chats-filter-tag" class="chat-filter-select"
+                      data-i18n-title="chats.filter_tag" data-i18n-aria="chats.filter_tag"></select>
+              <select id="chats-filter-thinking" class="chat-filter-select"
+                      data-i18n-title="chats.filter_thinking" data-i18n-aria="chats.filter_thinking">
+                <option value="" data-i18n="chats.filter_thinking_all"></option>
+                <option value="1" data-i18n="chats.filter_thinking_only"></option>
+                <option value="0" data-i18n="chats.filter_thinking_none"></option>
+              </select>
+              <select id="chats-filter-date" class="chat-filter-select"
+                      data-i18n-title="chats.filter_date" data-i18n-aria="chats.filter_date">
+                <option value="" data-i18n="chats.date_all"></option>
+                <option value="today" data-i18n="chats.date_today"></option>
+                <option value="7d" data-i18n="chats.date_7d"></option>
+                <option value="30d" data-i18n="chats.date_30d"></option>
+                <option value="custom" data-i18n="chats.date_custom"></option>
+              </select>
+              <button id="btn-chats-clear-filters" type="button" class="chats-clear-filters" hidden
+                      data-i18n="chats.clear_filters"></button>
+            </div>
+            <div id="chats-custom-dates" class="chats-custom-dates" hidden>
+              <label class="chats-date-label">
+                <span data-i18n="chats.date_from"></span>
+                <input id="chats-date-from" type="date" class="chat-filter-select">
+              </label>
+              <label class="chats-date-label">
+                <span data-i18n="chats.date_to"></span>
+                <input id="chats-date-to" type="date" class="chat-filter-select">
+              </label>
+            </div>
+          </div>
+          <p id="chats-empty" class="muted chats-empty" data-i18n="chats.empty" hidden></p>
+          <ul id="chats-list" class="chats-list" role="listbox" tabindex="0"></ul>
+          <div id="chats-pagination" class="chats-pagination" hidden>
+            <span id="chats-page-info" class="chats-page-info muted"></span>
+            <div id="chats-page-controls" class="chats-page-controls"></div>
+            <label class="chats-page-size-wrap">
+              <span class="muted" data-i18n="chats.page_size"></span>
+              <select id="chats-page-size" class="chat-filter-select chats-page-size">
+                <option value="20" selected>20</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div id="view-chat" class="view-pane chat-detail-view" hidden>
+          <div class="note-head chat-detail-head">
+            <nav id="chat-crumbs" class="breadcrumbs"></nav>
+            <div class="chat-actions">
+              <button id="btn-chat-toggle-thinking" type="button" hidden
+                      data-i18n="chats.expand_thinking"></button>
+              <button id="btn-chat-add-msg" type="button" data-i18n="chats.add_message"></button>
+              <button id="btn-chat-edit" type="button" data-i18n="chats.edit_meta"></button>
+              <button id="btn-chat-copy" type="button" data-i18n="chats.copy_chat"></button>
+              <button id="btn-chat-delete" type="button" class="danger"
+                      data-i18n="chats.delete"></button>
+            </div>
+          </div>
+          <div class="chat-detail-header">
+            <h1 id="chat-detail-title" dir="auto"></h1>
+            <div id="chat-detail-meta" class="chat-detail-meta"></div>
+            <div id="chat-detail-tags" class="chips"></div>
+          </div>
+          <div id="chat-messages" class="chat-thread"></div>
         </div>
 
         <div id="view-folder" class="view-pane" hidden>

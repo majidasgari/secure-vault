@@ -128,6 +128,15 @@ class ShellSpaTest(unittest.TestCase):
         self.assertIn('id="btn-settings"', self.html)
         self.assertIn('btn-settings', self.js)
 
+    def test_remote_web_config_short_circuits_in_shell(self) -> None:
+        """The desktop shell must never hang waiting on /api/session/web-config."""
+        block = self.js.split("function loadRemoteWebConfig()", 1)[1].split("function applyRemoteLoginUi()", 1)[0]
+        self.assertIn("if (window.__VAULT_SHELL__)", block)
+        self.assertIn("return Promise.resolve(null);", block)
+        api_py = (REPO_ROOT / "src" / "vault" / "shell" / "localapi.py").read_text(encoding="utf-8")
+        self.assertIn('"/api/session/web-config"', api_py)
+        self.assertIn('"remote_web": False', api_py)
+
 
 class ShellEntryTest(unittest.TestCase):
     """``python -m vault`` builds the shell unless the user asks for the old window."""

@@ -495,6 +495,61 @@ class RemoteMCPTest(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(json.loads(raw)["access_token"].startswith("sva_"))
 
+    def test_chat_tools_available_and_scoped_remote(self) -> None:
+        _, rw_tok = self.auth.create_token("rw-agent", read_only=False)
+        _, ro_tok = self.auth.create_token("ro-agent", read_only=True)
+
+        # Read-only token sees read tools but not write tools.
+        st, resp = self._mcp("/mcp", ro_tok, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        self.assertEqual(st, 200)
+        ro_names = {t["name"] for t in resp["result"]["tools"]}
+        self.assertIn("list_chats", ro_names)
+        self.assertIn("get_chat", ro_names)
+        self.assertIn("search_chats", ro_names)
+        self.assertNotIn("save_chat", ro_names)
+        self.assertNotIn("append_chat_messages", ro_names)
+        self.assertNotIn("delete_chat", ro_names)
+        self.assertNotIn("delete_chats", ro_names)
+
+        # Read-write token can save, search, and read a chat over HTTP.
+        st, resp = self._mcp(
+            "/mcp",
+            rw_tok,
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "save_chat",
+                    "arguments": {
+                        "id": "remote-chat-1",
+                        "title": "Remote chat test",
+                        "chat_time": "2025-08-01T12:00:00Z",
+                        "source": "gemini",
+                        "messages": [
+                            {"role": "user", "content": "hello remote"},
+                            {"role": "assistant", "content": "hi back", "thinking": "brief note"},
+                        ],
+                    },
+                },
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertFalse(resp["result"]["isError"])
+
+        st, resp = self._mcp(
+            "/mcp",
+            ro_tok,
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "search_chats", "arguments": {"query": "remote"}},
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(resp["result"]["structuredContent"]["count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

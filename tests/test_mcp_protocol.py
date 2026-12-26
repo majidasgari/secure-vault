@@ -44,6 +44,13 @@ EXPECTED_TOOLS = {
     "secret_request_status",
     "get_access_log",
     "sync_journal",
+    "save_chat",
+    "append_chat_messages",
+    "list_chats",
+    "get_chat",
+    "search_chats",
+    "delete_chat",
+    "delete_chats",
 }
 
 NORMAL_MARKER = "hello normal body"
@@ -408,6 +415,77 @@ class MCPProtocolTest(unittest.TestCase):
         response = self._tool("list_folder", {"path": "/"})
         self.assertEqual(response["error"]["code"], -32000)
         self.assertEqual(response["error"]["data"]["code"], "VAULT_NOT_RUNNING")
+
+    def test_chat_tools_round_trip(self) -> None:
+        """Agents can save, append, list, search, read (with/without thinking), and delete chats."""
+        saved = self._structured(
+            "save_chat",
+            {
+                "id": "mcp-chat-1",
+                "title": "گفتگو از طریق MCP",
+                "chat_time": "2025-07-01T10:15:00+03:30",
+                "source": "claude",
+                "tags": ["تست"],
+                "messages": [
+                    {"role": "user", "content": "سوال اول درباره طراحی"},
+                    {
+                        "role": "assistant",
+                        "content": "پاسخ اول",
+                        "thinking": "فکر پنهان درباره معماری",
+                    },
+                ],
+            },
+        )
+        self.assertTrue(saved["created"])
+        self.assertEqual(saved["id"], "mcp-chat-1")
+
+        appended = self._structured(
+            "append_chat_messages",
+            {
+                "id": "mcp-chat-1",
+                "messages": [{"role": "user", "content": "سوال دوم"}],
+            },
+        )
+        self.assertEqual(appended["appended"], 1)
+        self.assertEqual(appended["message_count"], 3)
+
+        listed = self._structured("list_chats", {"source": "claude"})
+        self.assertEqual(listed["total"], 1)
+
+        found = self._structured("search_chats", {"query": "معماری", "include_thinking": True})
+        self.assertEqual(found["count"], 1)
+        self.assertEqual(found["results"][0]["match_field"], "thinking")
+
+        no_think = self._structured(
+            "get_chat", {"id": "mcp-chat-1", "include_thinking": False}
+        )
+        self.assertNotIn("thinking", no_think["messages"][1])
+
+        deleted = self._structured("delete_chat", {"id": "mcp-chat-1"})
+        self.assertTrue(deleted["deleted"])
+
+        self._structured(
+            "save_chat",
+            {
+                "id": "mcp-bulk-1",
+                "title": "Bulk 1",
+                "project": "secure-vault",
+                "messages": [{"role": "user", "content": "a"}],
+            },
+        )
+        self._structured(
+            "save_chat",
+            {
+                "id": "mcp-bulk-2",
+                "title": "Bulk 2",
+                "project": "secure-vault",
+                "messages": [{"role": "user", "content": "b"}],
+            },
+        )
+        by_proj = self._structured("list_chats", {"project": "secure-vault"})
+        self.assertEqual(by_proj["total"], 2)
+        bulk_del = self._structured("delete_chats", {"ids": ["mcp-bulk-1", "mcp-bulk-2"]})
+        self.assertEqual(bulk_del["count"], 2)
 
 
 if __name__ == "__main__":

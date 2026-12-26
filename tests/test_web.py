@@ -2276,5 +2276,128 @@ class AppearanceThemeSpaTest(unittest.TestCase):
         self.assertEqual(set(fa.keys()), set(en.keys()))
 
 
+class ChatApiTest(_WebTestCase):
+    """Web /api/call endpoints for encrypted chat logs."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.unlock()
+
+    def test_chat_crud_and_search_over_api(self) -> None:
+        st, data = self.call(
+            "vault.chat_save",
+            {
+                "id": "web-chat-1",
+                "title": "گفتگو وب",
+                "chat_time": "2025-09-01T15:00:00Z",
+                "source": "chatgpt",
+                "tags": ["وب"],
+                "messages": [
+                    {"role": "user", "content": "سلام از وب"},
+                    {"role": "assistant", "content": "سلام عزیز", "thinking": "نکته داخلی وب"},
+                ],
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(data["ok"])
+        saved = data["result"]
+        self.assertTrue(saved["created"])
+        self.assertEqual(saved["id"], "web-chat-1")
+
+        _, data = self.call("vault.chat_list", {})
+        self.assertEqual(data["result"]["total"], 1)
+
+        _, data = self.call("vault.chat_search", {"query": "داخلی", "include_thinking": True})
+        self.assertEqual(data["result"]["count"], 1)
+        self.assertEqual(data["result"]["results"][0]["match_field"], "thinking")
+
+        _, data = self.call(
+            "vault.chat_append",
+            {"id": "web-chat-1", "messages": [{"role": "user", "content": "پیام دوم"}]},
+        )
+        self.assertEqual(data["result"]["appended"], 1)
+
+        _, data = self.call("vault.chat_get", {"id": "web-chat-1"})
+        self.assertEqual(data["result"]["message_count"], 3)
+
+        _, data = self.call("vault.chat_delete", {"id": "web-chat-1"})
+        self.assertTrue(data["result"]["deleted"])
+
+        self.call(
+            "vault.chat_save",
+            {
+                "id": "web-bulk-1",
+                "title": "Bulk 1",
+                "project": "secure-vault",
+                "messages": [{"role": "user", "content": "one"}],
+            },
+        )
+        self.call(
+            "vault.chat_save",
+            {
+                "id": "web-bulk-2",
+                "title": "Bulk 2",
+                "project": "najm-portal",
+                "messages": [{"role": "user", "content": "two"}],
+            },
+        )
+        _, listed_p = self.call("vault.chat_list", {"project": "secure-vault"})
+        self.assertEqual(listed_p["result"]["total"], 1)
+        _, del_many = self.call("vault.chat_delete_many", {"ids": ["web-bulk-1", "web-bulk-2"]})
+        self.assertEqual(del_many["result"]["count"], 2)
+
+
+class ChatSpaTest(unittest.TestCase):
+    """Static assertions for the chat logs SPA views, routing, and i18n."""
+
+    def setUp(self) -> None:
+        self.html = (WEBUI_DIR / "index.html").read_text(encoding="utf-8")
+        self.js = (WEBUI_DIR / "app.js").read_text(encoding="utf-8")
+        self.css = (WEBUI_DIR / "styles.css").read_text(encoding="utf-8")
+
+    def test_chat_markup_and_nav_wiring(self) -> None:
+        for marker in (
+            'data-nav="chats"',
+            'id="chats-nav-count"',
+            'id="view-chats"',
+            'id="chats-search-form"',
+            'id="btn-chats-search-thinking"',
+            'id="chats-filter-project"',
+            'id="chats-filter-source"',
+            'id="chats-filter-model"',
+            'id="chats-filter-tag"',
+            'id="chats-filter-thinking"',
+            'id="chats-filter-date"',
+            'id="chats-sort"',
+            'id="chats-bulk-bar"',
+            'id="btn-chats-bulk-delete"',
+            'id="chats-pagination"',
+            'id="chats-list"',
+            'id="view-chat"',
+            'id="chat-detail-title"',
+            'id="chat-messages"',
+            'id="btn-chat-toggle-thinking"',
+        ):
+            self.assertIn(marker, self.html, marker)
+
+    def test_chat_routes_and_markdown_rendering(self) -> None:
+        self.assertIn('if (view === "chat") { active = "chats"; }', _spa_function(self.js, "markNav"))
+        self.assertIn('if (name === "chats") { openChats(); return; }', _spa_function(self.js, "navGo"))
+        route = _spa_function(self.js, "applyRoute")
+        self.assertIn("#/chat/", route)
+        self.assertIn("#/chats", route)
+        show = _spa_function(self.js, "showView")
+        self.assertIn('"chats"', show)
+        self.assertIn('"chat"', show)
+        detail = _spa_function(self.js, "renderChatDetail")
+        self.assertIn("renderMarkdown(msg.thinking", detail)
+        self.assertIn("renderMarkdown(msg.content", detail)
+        self.assertIn("hydrateCodeBlocks(", detail)
+        self.assertIn(".chat-thinking", self.css)
+        self.assertIn("#view-chats, #view-chat", self.css)
+        self.assertIn("#view-chats > *, #view-chat > *", self.css)
+
+
+
 
 

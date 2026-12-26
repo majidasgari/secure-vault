@@ -106,7 +106,33 @@
     learning: { due: [], upcoming: [], count: 0 },
     learnCard: null,
     learnBodyPath: null,
-    remoteWeb: null
+    remoteWeb: null,
+    chats: {
+      items: [],
+      total: 0,
+      sources: [],
+      facets: { sources: [], projects: [], models: [], tags: [] },
+      query: "",
+      projectFilter: "",
+      sourceFilter: "",
+      modelFilter: "",
+      tagFilter: "",
+      thinkingFilter: "",
+      datePreset: "",
+      dateFrom: "",
+      dateTo: "",
+      sort: "time_desc",
+      includeThinking: true,
+      page: 1,
+      pageSize: 20,
+      offset: 0,
+      selected: {},
+      lastSelectedIndex: -1,
+      current: null,
+      highlightMsg: null,
+      highlightField: null,
+      thinkingExpanded: false
+    }
   };
 
   //: The visual (Milkdown/Crepe) editor: its vendored module is ~4 MB, so it is imported the first
@@ -156,7 +182,8 @@
     close: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
     save: '<path class="f" d="M5 4.2h11l3.8 3.8V19a1.4 1.4 0 0 1-1.4 1.4H5.6A1.4 1.4 0 0 1 4.2 19V5.6A1.4 1.4 0 0 1 5.6 4.2Z"/><path d="M8 4.2v4.6h7V4.2M8 20.4v-6.2h8v6.2"/>',
     check: '<path d="M5 12.6l4.6 4.6L19.2 7.6"/>',
-    pin: '<path class="f" d="M9 4.5h6l-1 5 2.5 2.5v1.5H7.5V12L10 9.5z"/><path d="M12 13.5v6.5"/>'
+    pin: '<path class="f" d="M9 4.5h6l-1 5 2.5 2.5v1.5H7.5V12L10 9.5z"/><path d="M12 13.5v6.5"/>',
+    chat: '<path class="f" d="M4.2 5.4a2.2 2.2 0 0 1 2.2-2.2h11.2a2.2 2.2 0 0 1 2.2 2.2v8.8a2.2 2.2 0 0 1-2.2 2.2H9.6l-4.2 3.4a.6.6 0 0 1-1-.48z"/><path d="M8.2 8.8h7.6M8.2 12.2h5"/>'
   };
 
   //: The icon set is a client preference like the theme (localStorage), switched in Settings.
@@ -433,6 +460,9 @@
       throw err;
     }).then(function (res) {
       if (options.raw) { return { status: res.status, ok: res.ok, response: res }; }
+      if (window.__VAULT_SHELL__ && !res.ok) {
+        return { status: res.status, ok: false, data: null };
+      }
       return res.json().catch(function () { return null; }).then(function (data) {
         return { status: res.status, ok: res.ok, data: data };
       });
@@ -660,6 +690,10 @@
   }
 
   function loadRemoteWebConfig() {
+    if (window.__VAULT_SHELL__) {
+      state.remoteWeb = null;
+      return Promise.resolve(null);
+    }
     return request("GET", "/api/session/web-config")
       .then(function (r) {
         if (r.ok && r.data && r.data.remote_web === true) {
@@ -1046,6 +1080,7 @@
       return loadIndex();
     }).then(function () {
       //: The sidebar badge has to be right before the first route paints.
+      refreshChatsCount();
       return refreshLearning().catch(function () { return null; });
     }).then(function () {
       connectEvents();
@@ -1241,6 +1276,7 @@
     var active = view;
     if (view === "folder" || view === "note" || view === "edit") { active = "folders"; }
     if (view === "tag") { active = "tags"; }
+    if (view === "chat") { active = "chats"; }
     var activeLabel = "";
     $$(".nav-item").forEach(function (item) {
       var on = item.getAttribute("data-nav") === active;
@@ -1287,6 +1323,7 @@
     closeNav();
     if (name === "folders") { window.location.hash = "#/folder" + (state.cwd || "/"); return; }
     if (name === "recents") { showRecents(); return; }
+    if (name === "chats") { openChats(); return; }
     if (name === "tags") { openTags(); return; }
     if (name === "graph") { openGraph(); return; }
     if (name === "search") { openSearch(); return; }
@@ -2626,6 +2663,15 @@
 
   function applyRoute() {
     var hash = window.location.hash || "#/folder/";
+    if (hash.indexOf("#/chat/") === 0) {
+      var chatId = decodeURIComponent(hash.slice("#/chat/".length)).split("?")[0];
+      if (chatId) { loadChatDetail(chatId); }
+      return;
+    }
+    if (hash.indexOf("#/chats") === 0) {
+      loadChats(false);
+      return;
+    }
     if (hash.indexOf("#/learn") === 0) {
       loadLearn();
       return;
@@ -4355,6 +4401,8 @@
     if (state.view === "folder") { loadFolder(state.cwd); }
     else if (state.view === "note" && state.file) { renderNoteView(); }
     else if (state.view === "tag") { applyRoute(); }
+    else if (state.view === "chats") { renderChatsList(); }
+    else if (state.view === "chat" && state.chats.current) { renderChatDetail(); }
   }
 
   function formatDateTime(ms) {
@@ -4416,6 +4464,1275 @@
     }).catch(function () { /* an unreadable picture simply has no thumbnail */ });
   }
 
+  /* ---------------------------------------------------------------- chats */
+  function openChats() {
+    window.location.hash = "#/chats";
+  }
+
+  function navigateChat(chatId, opts) {
+    state.chats.highlightMsg = (opts && opts.msgIndex !== undefined && opts.msgIndex !== null) ? opts.msgIndex : null;
+    state.chats.highlightField = (opts && opts.matchField) ? opts.matchField : null;
+    window.location.hash = "#/chat/" + encodeURIComponent(chatId);
+  }
+
+  function updateChatsNavCount(total) {
+    var badge = $("#chats-nav-count");
+    if (!badge) { return; }
+    var n = Number(total || 0);
+    badge.textContent = n > 0 ? String(n) : "";
+    badge.hidden = n <= 0;
+  }
+
+  function hasActiveChatFilters() {
+    var c = state.chats;
+    return !!(c.projectFilter || c.sourceFilter || c.modelFilter || c.tagFilter ||
+      c.thinkingFilter !== "" || c.datePreset || c.dateFrom || c.dateTo);
+  }
+
+  function refreshChatsCount() {
+    call("vault.chat_list", { limit: 1, offset: 0 }).then(function (result) {
+      if (result && typeof result.total === "number") {
+        updateChatsNavCount(result.total);
+      }
+    }).catch(function () { /* ignore badge fetch failure */ });
+  }
+
+  function chatRoleLabel(role) {
+    if (role === "user") { return t("chats.role_user"); }
+    if (role === "assistant") { return t("chats.role_assistant"); }
+    if (role === "system") { return t("chats.role_system"); }
+    return String(role || "");
+  }
+
+  function chatMatchLabel(field) {
+    if (field === "title") { return t("chats.match_title"); }
+    if (field === "project") { return t("chats.match_project"); }
+    if (field === "thinking") { return t("chats.match_thinking"); }
+    if (field === "source" || field === "tag") { return t("chats.match_meta"); }
+    return t("chats.match_message");
+  }
+
+  function toDatetimeLocalValue(ms) {
+    var d = new Date(ms ? Number(ms) : Date.now());
+    var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
+      "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+
+  function fromDatetimeLocalValue(val) {
+    if (!val) { return null; }
+    var d = new Date(val);
+    if (isNaN(d.getTime())) { return null; }
+    return d.getTime();
+  }
+
+  function copyPlainText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(function () {
+        showToast(t("chats.copied"), "ok");
+      }).catch(function () {
+        fallbackCopyText(text);
+      });
+    }
+    fallbackCopyText(text);
+    return Promise.resolve();
+  }
+
+  function fallbackCopyText(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); showToast(t("chats.copied"), "ok"); }
+    catch (e) { /* ignore */ }
+    ta.remove();
+  }
+
+  function buildChatFilterParams() {
+    var c = state.chats;
+    var pageSize = Number(c.pageSize || 20);
+    var page = Math.max(1, Number(c.page || 1));
+    var params = {
+      limit: pageSize,
+      offset: (page - 1) * pageSize,
+      sort: c.sort || "time_desc"
+    };
+    if (c.sourceFilter) { params.source = c.sourceFilter; }
+    if (c.projectFilter) { params.project = c.projectFilter; }
+    if (c.modelFilter) { params.model = c.modelFilter; }
+    if (c.tagFilter) { params.tag = c.tagFilter; }
+    if (c.thinkingFilter === "1") { params.has_thinking = true; }
+    else if (c.thinkingFilter === "0") { params.has_thinking = false; }
+
+    var now = new Date();
+    if (c.datePreset === "today") {
+      var startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      params.from_time = startToday;
+    } else if (c.datePreset === "7d") {
+      params.from_time = Date.now() - 7 * DAY_MS;
+    } else if (c.datePreset === "30d") {
+      params.from_time = Date.now() - 30 * DAY_MS;
+    } else if (c.datePreset === "custom") {
+      if (c.dateFrom) {
+        var df = new Date(c.dateFrom + "T00:00:00");
+        if (!isNaN(df.getTime())) { params.from_time = df.getTime(); }
+      }
+      if (c.dateTo) {
+        var dt = new Date(c.dateTo + "T23:59:59.999");
+        if (!isNaN(dt.getTime())) { params.to_time = dt.getTime(); }
+      }
+    }
+    return params;
+  }
+
+  function loadChats(resetPage) {
+    if (resetPage) { state.chats.page = 1; }
+    var q = (state.chats.query || "").trim();
+    var searchInput = $("#chats-search");
+    if (searchInput && searchInput.value.trim() !== q) {
+      searchInput.value = q;
+    }
+    var clearBtn = $("#btn-chats-search-clear");
+    if (clearBtn) { clearBtn.hidden = !q; }
+    var thinkBtn = $("#btn-chats-search-thinking");
+    if (thinkBtn) {
+      thinkBtn.classList.toggle("is-active", !!state.chats.includeThinking);
+      thinkBtn.setAttribute("aria-pressed", state.chats.includeThinking ? "true" : "false");
+    }
+    var sortSel = $("#chats-sort");
+    if (sortSel && sortSel.value !== state.chats.sort) { sortSel.value = state.chats.sort; }
+    var sizeSel = $("#chats-page-size");
+    if (sizeSel && Number(sizeSel.value) !== Number(state.chats.pageSize)) {
+      sizeSel.value = String(state.chats.pageSize);
+    }
+
+    showView("chats");
+
+    var params = buildChatFilterParams();
+    var req;
+    if (q) {
+      params.query = q;
+      params.include_thinking = !!state.chats.includeThinking;
+      req = call("vault.chat_search", params).then(function (res) {
+        var rows = (res && res.results) || [];
+        state.chats.items = rows;
+        state.chats.total = Number((res && (res.total !== undefined ? res.total : res.count)) || 0);
+        if (res && res.facets) { state.chats.facets = res.facets; }
+        state.chats.offset = params.offset;
+      });
+    } else {
+      req = call("vault.chat_list", params).then(function (res) {
+        var rows = (res && res.chats) || [];
+        state.chats.items = rows;
+        state.chats.total = Number((res && res.total) || 0);
+        state.chats.sources = (res && res.sources) || [];
+        if (res && res.facets) { state.chats.facets = res.facets; }
+        state.chats.offset = params.offset;
+        if (!hasActiveChatFilters()) {
+          updateChatsNavCount(state.chats.total);
+        }
+      });
+    }
+    return req.then(function () {
+      var view = $("#view-chats");
+      if (view && !resetPage) { view.scrollTop = 0; }
+      renderChatsFilters();
+      renderChatsList();
+      renderChatsPagination();
+      renderChatsBulkBar();
+    }).catch(function (err) {
+      showToast(errorText(err), "error");
+    });
+  }
+
+  function populateFacetSelect(sel, allLabel, items, currentValue, extraOptions) {
+    if (!sel) { return; }
+    sel.innerHTML = "";
+    var allOpt = document.createElement("option");
+    allOpt.value = "";
+    allOpt.textContent = allLabel;
+    sel.appendChild(allOpt);
+    (extraOptions || []).forEach(function (eo) {
+      var opt = document.createElement("option");
+      opt.value = eo.value;
+      opt.textContent = eo.label;
+      sel.appendChild(opt);
+    });
+    var seen = false;
+    (items || []).forEach(function (entry) {
+      var opt = document.createElement("option");
+      opt.value = entry.name;
+      opt.textContent = entry.name + " (" + entry.count + ")";
+      if (entry.name === currentValue) { seen = true; }
+      sel.appendChild(opt);
+    });
+    if (currentValue && currentValue !== "__none__" && !seen) {
+      var keep = document.createElement("option");
+      keep.value = currentValue;
+      keep.textContent = currentValue;
+      sel.appendChild(keep);
+    }
+    sel.value = currentValue || "";
+  }
+
+  function renderChatsFilters() {
+    var c = state.chats;
+    var f = c.facets || {};
+    populateFacetSelect(
+      $("#chats-filter-project"),
+      t("chats.filter_all_projects"),
+      f.projects || [],
+      c.projectFilter,
+      [{ value: "__none__", label: t("chats.filter_no_project") }]
+    );
+    populateFacetSelect(
+      $("#chats-filter-source"),
+      t("chats.filter_all_sources"),
+      f.sources || [],
+      c.sourceFilter
+    );
+    populateFacetSelect(
+      $("#chats-filter-model"),
+      t("chats.filter_all_models"),
+      f.models || [],
+      c.modelFilter
+    );
+    populateFacetSelect(
+      $("#chats-filter-tag"),
+      t("chats.filter_all_tags"),
+      f.tags || [],
+      c.tagFilter
+    );
+    var thSel = $("#chats-filter-thinking");
+    if (thSel) { thSel.value = c.thinkingFilter; }
+    var dSel = $("#chats-filter-date");
+    if (dSel) { dSel.value = c.datePreset; }
+    var customBox = $("#chats-custom-dates");
+    if (customBox) { customBox.hidden = c.datePreset !== "custom"; }
+    var df = $("#chats-date-from");
+    if (df && df.value !== c.dateFrom) { df.value = c.dateFrom; }
+    var dt = $("#chats-date-to");
+    if (dt && dt.value !== c.dateTo) { dt.value = c.dateTo; }
+    var clearBtn = $("#btn-chats-clear-filters");
+    if (clearBtn) { clearBtn.hidden = !hasActiveChatFilters(); }
+  }
+
+  function clearChatFilters() {
+    var c = state.chats;
+    c.projectFilter = "";
+    c.sourceFilter = "";
+    c.modelFilter = "";
+    c.tagFilter = "";
+    c.thinkingFilter = "";
+    c.datePreset = "";
+    c.dateFrom = "";
+    c.dateTo = "";
+    c.page = 1;
+    loadChats(true);
+  }
+
+  function selectedChatIds() {
+    return Object.keys(state.chats.selected || {}).filter(function (k) {
+      return !!state.chats.selected[k];
+    });
+  }
+
+  function renderChatsBulkBar() {
+    var bar = $("#chats-bulk-bar");
+    var label = $("#chats-selected-count");
+    var selPageBtn = $("#btn-chats-select-page");
+    var ids = selectedChatIds();
+    if (bar) { bar.hidden = ids.length === 0; }
+    if (label) { label.textContent = t("chats.selected_count", { count: ids.length }); }
+    if (selPageBtn) {
+      var pageItems = state.chats.items || [];
+      selPageBtn.hidden = pageItems.length === 0;
+    }
+  }
+
+  function clearChatSelection() {
+    state.chats.selected = {};
+    state.chats.lastSelectedIndex = -1;
+    $$("#chats-list .chat-card").forEach(function (card) {
+      card.classList.remove("is-selected");
+      var cb = card.querySelector(".chat-row-check");
+      if (cb) { cb.checked = false; }
+    });
+    renderChatsBulkBar();
+  }
+
+  function toggleSelectChatPage() {
+    var items = state.chats.items || [];
+    if (!items.length) { return; }
+    var allSelected = items.every(function (chat) { return !!state.chats.selected[chat.id]; });
+    items.forEach(function (chat) {
+      if (allSelected) { delete state.chats.selected[chat.id]; }
+      else { state.chats.selected[chat.id] = true; }
+    });
+    $$("#chats-list .chat-card").forEach(function (card) {
+      var cid = card.getAttribute("data-chat-id");
+      var on = !!state.chats.selected[cid];
+      card.classList.toggle("is-selected", on);
+      var cb = card.querySelector(".chat-row-check");
+      if (cb) { cb.checked = on; }
+    });
+    renderChatsBulkBar();
+  }
+
+  function renderChatsPagination() {
+    var wrap = $("#chats-pagination");
+    var info = $("#chats-page-info");
+    var controls = $("#chats-page-controls");
+    if (!wrap || !info || !controls) { return; }
+    var total = Number(state.chats.total || 0);
+    var pageSize = Number(state.chats.pageSize || 20);
+    var totalPages = Math.max(1, Math.ceil(total / pageSize));
+    var page = Math.min(Math.max(1, Number(state.chats.page || 1)), totalPages);
+    state.chats.page = page;
+
+    wrap.hidden = total === 0;
+    if (total === 0) { return; }
+
+    var start = (page - 1) * pageSize + 1;
+    var end = Math.min(total, start + (state.chats.items || []).length - 1);
+    info.textContent = t("chats.page_info", { start: start, end: end, total: total });
+
+    controls.innerHTML = "";
+    var makeBtn = function (label, targetPage, opts) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "chats-page-btn" + (opts && opts.active ? " is-active" : "");
+      b.textContent = label;
+      if (opts && opts.disabled) { b.disabled = true; }
+      b.addEventListener("click", function () {
+        if (targetPage === page || targetPage < 1 || targetPage > totalPages) { return; }
+        state.chats.page = targetPage;
+        loadChats(false);
+      });
+      return b;
+    };
+
+    controls.appendChild(makeBtn(t("chats.page_prev"), page - 1, { disabled: page <= 1 }));
+
+    var pages = [];
+    if (totalPages <= 7) {
+      for (var i = 1; i <= totalPages; i += 1) { pages.push(i); }
+    } else {
+      pages.push(1);
+      if (page > 3) { pages.push("..."); }
+      var lo = Math.max(2, page - 1);
+      var hi = Math.min(totalPages - 1, page + 1);
+      for (var j = lo; j <= hi; j += 1) { pages.push(j); }
+      if (page < totalPages - 2) { pages.push("..."); }
+      pages.push(totalPages);
+    }
+    pages.forEach(function (p) {
+      if (p === "...") {
+        var span = document.createElement("span");
+        span.className = "chats-page-ellipsis";
+        span.textContent = "…";
+        controls.appendChild(span);
+      } else {
+        controls.appendChild(makeBtn(String(p), p, { active: p === page }));
+      }
+    });
+
+    controls.appendChild(makeBtn(t("chats.page_next"), page + 1, { disabled: page >= totalPages }));
+  }
+
+  function renderChatsList() {
+    var list = $("#chats-list");
+    var empty = $("#chats-empty");
+    var totalEl = $("#chats-total");
+    if (!list) { return; }
+    list.innerHTML = "";
+
+    var items = state.chats.items || [];
+    var isSearch = !!(state.chats.query || "").trim();
+
+    if (totalEl) {
+      totalEl.textContent = t("chats.count", { count: state.chats.total || 0 });
+    }
+    if (empty) {
+      empty.textContent = (isSearch || hasActiveChatFilters()) ? t("chats.search_empty") : t("chats.empty");
+      empty.hidden = items.length > 0;
+    }
+
+    items.forEach(function (chat, idx) {
+      var li = document.createElement("li");
+      var isSel = !!state.chats.selected[chat.id];
+      li.className = "chat-card note-row" + (isSel ? " is-selected" : "");
+      li.setAttribute("role", "option");
+      li.setAttribute("data-chat-id", chat.id);
+      li.tabIndex = 0;
+
+      var cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.className = "chat-row-check";
+      cb.checked = isSel;
+      cb.setAttribute("aria-label", chat.title || chat.id);
+      cb.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var checked = cb.checked;
+        if (ev.shiftKey && state.chats.lastSelectedIndex >= 0) {
+          var a = Math.min(state.chats.lastSelectedIndex, idx);
+          var b = Math.max(state.chats.lastSelectedIndex, idx);
+          for (var k = a; k <= b; k += 1) {
+            var targetChat = items[k];
+            if (!targetChat) { continue; }
+            if (checked) { state.chats.selected[targetChat.id] = true; }
+            else { delete state.chats.selected[targetChat.id]; }
+          }
+          renderChatsList();
+        } else {
+          if (checked) { state.chats.selected[chat.id] = true; }
+          else { delete state.chats.selected[chat.id]; }
+          li.classList.toggle("is-selected", checked);
+        }
+        state.chats.lastSelectedIndex = idx;
+        renderChatsBulkBar();
+      });
+      li.appendChild(cb);
+
+      var bodyCol = document.createElement("div");
+      bodyCol.className = "chat-card-body";
+
+      var head = document.createElement("div");
+      head.className = "chat-card-head";
+
+      var title = document.createElement("h3");
+      title.className = "chat-card-title";
+      title.setAttribute("dir", "auto");
+      title.textContent = chat.title || "";
+      head.appendChild(title);
+
+      if (chat.project) {
+        var projBadge = document.createElement("span");
+        projBadge.className = "chat-badge chat-badge--project";
+        projBadge.textContent = chat.project;
+        head.appendChild(projBadge);
+      }
+      if (chat.source) {
+        var srcBadge = document.createElement("span");
+        srcBadge.className = "chat-badge chat-badge--source";
+        srcBadge.textContent = chat.source;
+        head.appendChild(srcBadge);
+      }
+      if (chat.model) {
+        var modBadge = document.createElement("span");
+        modBadge.className = "chat-badge chat-badge--model";
+        modBadge.textContent = chat.model;
+        head.appendChild(modBadge);
+      }
+      if (chat.has_thinking) {
+        var thinkBadge = document.createElement("span");
+        thinkBadge.className = "chat-badge chat-badge--thinking";
+        thinkBadge.textContent = t("chats.thinking_badge");
+        head.appendChild(thinkBadge);
+      }
+
+      var delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "chat-card-delete";
+      delBtn.title = t("chats.delete");
+      delBtn.setAttribute("aria-label", t("chats.delete"));
+      delBtn.appendChild(makeIcon("trash"));
+      delBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        confirmDeleteChat(chat.id, chat.title);
+      });
+      head.appendChild(delBtn);
+      bodyCol.appendChild(head);
+
+      var snippetText = isSearch ? (chat.snippet || chat.preview || "") : (chat.preview || "");
+      if (snippetText) {
+        var prev = document.createElement("p");
+        prev.className = "chat-card-preview";
+        prev.setAttribute("dir", "auto");
+        prev.textContent = snippetText;
+        bodyCol.appendChild(prev);
+      }
+
+      var meta = document.createElement("div");
+      meta.className = "chat-card-meta";
+      var timeSpan = document.createElement("span");
+      timeSpan.textContent = formatDate(chat.chat_time);
+      meta.appendChild(timeSpan);
+      var sep = document.createElement("span");
+      sep.textContent = "·";
+      meta.appendChild(sep);
+      var countSpan = document.createElement("span");
+      countSpan.textContent = t("chats.messages_count", { count: chat.message_count || 0 });
+      meta.appendChild(countSpan);
+
+      if (isSearch && chat.match_field) {
+        var matchBadge = document.createElement("span");
+        matchBadge.className = "chat-match-badge";
+        matchBadge.textContent = chatMatchLabel(chat.match_field);
+        meta.appendChild(matchBadge);
+      }
+
+      if (chat.tags && chat.tags.length) {
+        var tagRow = document.createElement("span");
+        tagRow.className = "chat-card-tags";
+        chat.tags.forEach(function (tg) {
+          var chip = document.createElement("span");
+          chip.className = "chip";
+          chip.textContent = tg;
+          tagRow.appendChild(chip);
+        });
+        meta.appendChild(tagRow);
+      }
+      bodyCol.appendChild(meta);
+      li.appendChild(bodyCol);
+
+      var openHandler = function () {
+        navigateChat(chat.id, isSearch ? { msgIndex: chat.message_index, matchField: chat.match_field } : null);
+      };
+      li.addEventListener("click", openHandler);
+      li.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          openHandler();
+        }
+      });
+
+      list.appendChild(li);
+    });
+  }
+
+  function loadChatDetail(chatId) {
+    return call("vault.chat_get", { id: chatId, include_thinking: true }).then(function (chat) {
+      state.chats.current = chat;
+      state.chats.thinkingExpanded = false;
+      showView("chat");
+      renderChatDetail();
+    }).catch(function (err) {
+      showToast(errorText(err), "error");
+      openChats();
+    });
+  }
+
+  function renderChatDetail() {
+    var chat = state.chats.current;
+    if (!chat) { return; }
+
+    var crumbs = $("#chat-crumbs");
+    if (crumbs) {
+      crumbs.innerHTML = "";
+      var backBtn = document.createElement("button");
+      backBtn.type = "button";
+      backBtn.className = "crumb";
+      backBtn.textContent = t("chats.title");
+      backBtn.addEventListener("click", openChats);
+      crumbs.appendChild(backBtn);
+      var slash = document.createElement("span");
+      slash.className = "sep";
+      slash.textContent = "/";
+      crumbs.appendChild(slash);
+      var cur = document.createElement("span");
+      cur.className = "crumb current";
+      cur.setAttribute("dir", "auto");
+      cur.textContent = chat.title || "";
+      crumbs.appendChild(cur);
+    }
+
+    var titleEl = $("#chat-detail-title");
+    if (titleEl) {
+      titleEl.textContent = chat.title || "";
+      titleEl.setAttribute("dir", hasRtlChars(chat.title || "") ? "rtl" : "ltr");
+    }
+
+    var metaEl = $("#chat-detail-meta");
+    if (metaEl) {
+      metaEl.innerHTML = "";
+      var timeEl = document.createElement("span");
+      timeEl.textContent = formatDate(chat.chat_time);
+      metaEl.appendChild(timeEl);
+      var msgCount = document.createElement("span");
+      msgCount.textContent = "· " + t("chats.messages_count", { count: chat.message_count || (chat.messages || []).length });
+      metaEl.appendChild(msgCount);
+      if (chat.project) {
+        var pb = document.createElement("span");
+        pb.className = "chat-badge chat-badge--project";
+        pb.textContent = chat.project;
+        metaEl.appendChild(pb);
+      }
+      if (chat.source) {
+        var sb = document.createElement("span");
+        sb.className = "chat-badge chat-badge--source";
+        sb.textContent = chat.source;
+        metaEl.appendChild(sb);
+      }
+      if (chat.model) {
+        var mb = document.createElement("span");
+        mb.className = "chat-badge chat-badge--model";
+        mb.textContent = chat.model;
+        metaEl.appendChild(mb);
+      }
+    }
+
+    var tagsEl = $("#chat-detail-tags");
+    if (tagsEl) {
+      tagsEl.innerHTML = "";
+      (chat.tags || []).forEach(function (tg) {
+        var chip = document.createElement("span");
+        chip.className = "chip";
+        chip.textContent = tg;
+        tagsEl.appendChild(chip);
+      });
+    }
+
+    var toggleThinkBtn = $("#btn-chat-toggle-thinking");
+    if (toggleThinkBtn) {
+      toggleThinkBtn.hidden = !chat.has_thinking;
+      toggleThinkBtn.textContent = state.chats.thinkingExpanded
+        ? t("chats.collapse_thinking")
+        : t("chats.expand_thinking");
+    }
+
+    var thread = $("#chat-messages");
+    if (!thread) { return; }
+    thread.innerHTML = "";
+
+    var hlMsg = state.chats.highlightMsg;
+    var hlField = state.chats.highlightField;
+    var hlNode = null;
+
+    (chat.messages || []).forEach(function (msg, idx) {
+      var role = msg.role || "user";
+      var card = document.createElement("article");
+      card.className = "chat-msg chat-msg--" + role;
+      card.setAttribute("data-msg-index", String(idx));
+      if (hlMsg === idx) {
+        card.classList.add("is-highlighted");
+        hlNode = card;
+      }
+
+      var head = document.createElement("div");
+      head.className = "chat-msg-head";
+      var roleSpan = document.createElement("span");
+      roleSpan.className = "chat-msg-role";
+      roleSpan.textContent = chatRoleLabel(role);
+      head.appendChild(roleSpan);
+
+      if (role === "assistant" && chat.source) {
+        var mSrc = document.createElement("span");
+        mSrc.className = "chat-badge";
+        mSrc.textContent = chat.source;
+        head.appendChild(mSrc);
+      }
+      if (msg.timestamp) {
+        var tSpan = document.createElement("span");
+        tSpan.className = "chat-msg-time";
+        tSpan.textContent = formatDate(msg.timestamp);
+        head.appendChild(tSpan);
+      }
+      var copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "chat-msg-copy";
+      copyBtn.textContent = t("chats.copy_message");
+      copyBtn.addEventListener("click", function () {
+        copyPlainText(msg.content || "");
+      });
+      head.appendChild(copyBtn);
+      card.appendChild(head);
+
+      if (msg.thinking) {
+        var details = document.createElement("details");
+        details.className = "chat-thinking";
+        if (state.chats.thinkingExpanded || (hlMsg === idx && hlField === "thinking")) {
+          details.open = true;
+        }
+        var summary = document.createElement("summary");
+        summary.className = "chat-thinking-summary";
+        summary.textContent = t("chats.thinking");
+        details.appendChild(summary);
+
+        var tBody = document.createElement("div");
+        tBody.className = "chat-thinking-body";
+        tBody.innerHTML = renderMarkdown(msg.thinking, "");
+        hydrateCodeBlocks(tBody);
+        details.appendChild(tBody);
+        card.appendChild(details);
+      }
+
+      var body = document.createElement("div");
+      body.className = "chat-msg-body preview";
+      body.innerHTML = renderMarkdown(msg.content || "", "");
+      hydrateCodeBlocks(body);
+      card.appendChild(body);
+
+      thread.appendChild(card);
+    });
+
+    if (hlNode) {
+      state.chats.highlightMsg = null;
+      state.chats.highlightField = null;
+      window.setTimeout(function () {
+        try { hlNode.scrollIntoView({ behavior: "smooth", block: "center" }); }
+        catch (e) { /* ignore */ }
+      }, 60);
+    }
+  }
+
+  function toggleAllChatThinking() {
+    var nodes = $$("#chat-messages details.chat-thinking");
+    if (!nodes.length) { return; }
+    state.chats.thinkingExpanded = !state.chats.thinkingExpanded;
+    nodes.forEach(function (d) { d.open = state.chats.thinkingExpanded; });
+    var btn = $("#btn-chat-toggle-thinking");
+    if (btn) {
+      btn.textContent = state.chats.thinkingExpanded
+        ? t("chats.collapse_thinking")
+        : t("chats.expand_thinking");
+    }
+  }
+
+  function copyChatAsMarkdown() {
+    var chat = state.chats.current;
+    if (!chat) { return; }
+    var lines = ["# " + (chat.title || "")];
+    var meta = [formatDate(chat.chat_time)];
+    if (chat.project) { meta.push("Project: " + chat.project); }
+    if (chat.source) { meta.push(chat.source); }
+    if (chat.model) { meta.push(chat.model); }
+    lines.push(meta.join(" · "));
+    if (chat.tags && chat.tags.length) {
+      lines.push("Tags: " + chat.tags.join(", "));
+    }
+    lines.push("");
+    (chat.messages || []).forEach(function (msg) {
+      lines.push("## " + chatRoleLabel(msg.role || "user"));
+      if (msg.thinking) {
+        lines.push("<details><summary>Thinking</summary>\n\n" + msg.thinking + "\n\n</details>\n");
+      }
+      lines.push(msg.content || "");
+      lines.push("");
+    });
+    copyPlainText(lines.join("\n"));
+  }
+
+  function attachProjectDatalist(parent, inputEl) {
+    var dlId = "chats-project-suggestions";
+    var dl = document.createElement("datalist");
+    dl.id = dlId;
+    ((state.chats.facets && state.chats.facets.projects) || []).forEach(function (p) {
+      var opt = document.createElement("option");
+      opt.value = p.name;
+      dl.appendChild(opt);
+    });
+    inputEl.setAttribute("list", dlId);
+    parent.appendChild(dl);
+  }
+
+  function buildChatMessageComposerRow(listEl, initialRole) {
+    var row = document.createElement("div");
+    row.className = "chat-composer-msg";
+
+    var head = document.createElement("div");
+    head.className = "chat-composer-head";
+    var roleSel = document.createElement("select");
+    [["user", t("chats.role_user")], ["assistant", t("chats.role_assistant")], ["system", t("chats.role_system")]].forEach(function (pair) {
+      var opt = document.createElement("option");
+      opt.value = pair[0];
+      opt.textContent = pair[1];
+      if (pair[0] === (initialRole || "user")) { opt.selected = true; }
+      roleSel.appendChild(opt);
+    });
+    head.appendChild(roleSel);
+    var spacer = document.createElement("span");
+    spacer.className = "spacer";
+    head.appendChild(spacer);
+    var remBtn = document.createElement("button");
+    remBtn.type = "button";
+    remBtn.className = "danger";
+    remBtn.textContent = t("chats.remove_message");
+    remBtn.addEventListener("click", function () {
+      if (listEl.children.length > 1) { row.remove(); }
+    });
+    head.appendChild(remBtn);
+    row.appendChild(head);
+
+    var contentTa = document.createElement("textarea");
+    contentTa.rows = 3;
+    contentTa.dir = "auto";
+    contentTa.placeholder = t("chats.field_content_placeholder");
+    row.appendChild(contentTa);
+
+    var thinkTa = document.createElement("textarea");
+    thinkTa.rows = 2;
+    thinkTa.dir = "auto";
+    thinkTa.placeholder = t("chats.thinking_placeholder");
+    row.appendChild(thinkTa);
+
+    listEl.appendChild(row);
+    return row;
+  }
+
+  function askNewChat() {
+    var modal = buildModal(t("chats.new"));
+    var form = document.createElement("div");
+    form.className = "chat-modal-form";
+
+    var fTitle = document.createElement("div");
+    fTitle.className = "chat-modal-field";
+    var lTitle = document.createElement("label");
+    lTitle.textContent = t("chats.field_title");
+    var iTitle = document.createElement("input");
+    iTitle.type = "text";
+    iTitle.dir = "auto";
+    fTitle.appendChild(lTitle);
+    fTitle.appendChild(iTitle);
+    form.appendChild(fTitle);
+
+    var grid = document.createElement("div");
+    grid.className = "chat-modal-grid";
+
+    var fTime = document.createElement("div");
+    fTime.className = "chat-modal-field";
+    var lTime = document.createElement("label");
+    lTime.textContent = t("chats.field_time");
+    var iTime = document.createElement("input");
+    iTime.type = "datetime-local";
+    iTime.value = toDatetimeLocalValue(Date.now());
+    fTime.appendChild(lTime);
+    fTime.appendChild(iTime);
+    grid.appendChild(fTime);
+
+    var fProj = document.createElement("div");
+    fProj.className = "chat-modal-field";
+    var lProj = document.createElement("label");
+    lProj.textContent = t("chats.field_project");
+    var iProj = document.createElement("input");
+    iProj.type = "text";
+    iProj.dir = "ltr";
+    iProj.placeholder = t("chats.field_project_placeholder");
+    fProj.appendChild(lProj);
+    fProj.appendChild(iProj);
+    attachProjectDatalist(fProj, iProj);
+    grid.appendChild(fProj);
+
+    var fSrc = document.createElement("div");
+    fSrc.className = "chat-modal-field";
+    var lSrc = document.createElement("label");
+    lSrc.textContent = t("chats.field_source");
+    var iSrc = document.createElement("input");
+    iSrc.type = "text";
+    iSrc.dir = "ltr";
+    iSrc.placeholder = t("chats.field_source_placeholder");
+    fSrc.appendChild(lSrc);
+    fSrc.appendChild(iSrc);
+    grid.appendChild(fSrc);
+
+    var fMod = document.createElement("div");
+    fMod.className = "chat-modal-field";
+    var lMod = document.createElement("label");
+    lMod.textContent = t("chats.field_model");
+    var iMod = document.createElement("input");
+    iMod.type = "text";
+    iMod.dir = "ltr";
+    fMod.appendChild(lMod);
+    fMod.appendChild(iMod);
+    grid.appendChild(fMod);
+
+    form.appendChild(grid);
+
+    var fTags = document.createElement("div");
+    fTags.className = "chat-modal-field";
+    var lTags = document.createElement("label");
+    lTags.textContent = t("chats.field_tags");
+    var iTags = document.createElement("input");
+    iTags.type = "text";
+    iTags.dir = "auto";
+    fTags.appendChild(lTags);
+    fTags.appendChild(iTags);
+    form.appendChild(fTags);
+
+    var compList = document.createElement("div");
+    compList.className = "chat-composer-list";
+    buildChatMessageComposerRow(compList, "user");
+    buildChatMessageComposerRow(compList, "assistant");
+    form.appendChild(compList);
+
+    var addRowBtn = document.createElement("button");
+    addRowBtn.type = "button";
+    addRowBtn.textContent = t("chats.add_another_message");
+    addRowBtn.addEventListener("click", function () {
+      var lastSel = compList.lastElementChild ? compList.lastElementChild.querySelector("select") : null;
+      var nextRole = (lastSel && lastSel.value === "user") ? "assistant" : "user";
+      buildChatMessageComposerRow(compList, nextRole);
+    });
+    form.appendChild(addRowBtn);
+
+    var errP = document.createElement("p");
+    errP.className = "chat-composer-error";
+    errP.hidden = true;
+    form.appendChild(errP);
+
+    modal.body.appendChild(form);
+
+    var cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.textContent = t("web.cancel");
+    cancelBtn.addEventListener("click", closeModal);
+    modal.actions.appendChild(cancelBtn);
+
+    var saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "primary";
+    saveBtn.textContent = t("web.save");
+    saveBtn.addEventListener("click", function () {
+      var titleVal = iTitle.value.trim();
+      if (!titleVal) {
+        errP.textContent = t("chats.required_title");
+        errP.hidden = false;
+        return;
+      }
+      var msgs = [];
+      $$(".chat-composer-msg", compList).forEach(function (row) {
+        var r = row.querySelector("select").value;
+        var tas = row.querySelectorAll("textarea");
+        var c = tas[0].value;
+        var th = tas[1].value;
+        if (c.trim() || th.trim()) {
+          var item = { role: r, content: c };
+          if (th.trim()) { item.thinking = th; }
+          msgs.push(item);
+        }
+      });
+      if (!msgs.length) {
+        errP.textContent = t("chats.required_message");
+        errP.hidden = false;
+        return;
+      }
+      errP.hidden = true;
+      var payload = {
+        title: titleVal,
+        messages: msgs,
+        source: iSrc.value.trim(),
+        project: iProj.value.trim(),
+        model: iMod.value.trim(),
+        tags: iTags.value.split(",").map(function (s) { return s.trim(); }).filter(Boolean)
+      };
+      var parsedMs = fromDatetimeLocalValue(iTime.value);
+      if (parsedMs !== null) { payload.chat_time = parsedMs; }
+      call("vault.chat_save", payload).then(function (saved) {
+        closeModal();
+        showToast(t("chats.saved"), "ok");
+        refreshChatsCount();
+        navigateChat(saved.id);
+      }).catch(function (err) {
+        errP.textContent = errorText(err);
+        errP.hidden = false;
+      });
+    });
+    modal.actions.appendChild(saveBtn);
+    openModal(modal.root);
+    iTitle.focus();
+  }
+
+  function askAppendMessage() {
+    var chat = state.chats.current;
+    if (!chat) { return; }
+    var modal = buildModal(t("chats.add_message"));
+    var form = document.createElement("div");
+    form.className = "chat-modal-form";
+
+    var fRole = document.createElement("div");
+    fRole.className = "chat-modal-field";
+    var lRole = document.createElement("label");
+    lRole.textContent = t("chats.field_role");
+    var sRole = document.createElement("select");
+    [["user", t("chats.role_user")], ["assistant", t("chats.role_assistant")], ["system", t("chats.role_system")]].forEach(function (pair) {
+      var opt = document.createElement("option");
+      opt.value = pair[0];
+      opt.textContent = pair[1];
+      sRole.appendChild(opt);
+    });
+    var lastMsg = (chat.messages && chat.messages.length) ? chat.messages[chat.messages.length - 1] : null;
+    if (lastMsg && lastMsg.role === "user") { sRole.value = "assistant"; }
+    fRole.appendChild(lRole);
+    fRole.appendChild(sRole);
+    form.appendChild(fRole);
+
+    var fContent = document.createElement("div");
+    fContent.className = "chat-modal-field";
+    var lContent = document.createElement("label");
+    lContent.textContent = t("chats.field_content");
+    var tContent = document.createElement("textarea");
+    tContent.rows = 4;
+    tContent.dir = "auto";
+    tContent.placeholder = t("chats.field_content_placeholder");
+    fContent.appendChild(lContent);
+    fContent.appendChild(tContent);
+    form.appendChild(fContent);
+
+    var fThink = document.createElement("div");
+    fThink.className = "chat-modal-field";
+    var lThink = document.createElement("label");
+    lThink.textContent = t("chats.thinking_optional");
+    var tThink = document.createElement("textarea");
+    tThink.rows = 3;
+    tThink.dir = "auto";
+    tThink.placeholder = t("chats.thinking_placeholder");
+    fThink.appendChild(lThink);
+    fThink.appendChild(tThink);
+    form.appendChild(fThink);
+
+    var errP = document.createElement("p");
+    errP.className = "chat-composer-error";
+    errP.hidden = true;
+    form.appendChild(errP);
+
+    modal.body.appendChild(form);
+
+    var cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.textContent = t("web.cancel");
+    cancelBtn.addEventListener("click", closeModal);
+    modal.actions.appendChild(cancelBtn);
+
+    var saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "primary";
+    saveBtn.textContent = t("web.save");
+    saveBtn.addEventListener("click", function () {
+      if (!tContent.value.trim() && !tThink.value.trim()) {
+        errP.textContent = t("chats.required_message");
+        errP.hidden = false;
+        return;
+      }
+      var msg = { role: sRole.value, content: tContent.value };
+      if (tThink.value.trim()) { msg.thinking = tThink.value; }
+      call("vault.chat_append", { id: chat.id, messages: [msg] }).then(function (updated) {
+        closeModal();
+        state.chats.current = updated;
+        showToast(t("chats.message_added"), "ok");
+        renderChatDetail();
+      }).catch(function (err) {
+        errP.textContent = errorText(err);
+        errP.hidden = false;
+      });
+    });
+    modal.actions.appendChild(saveBtn);
+    openModal(modal.root);
+    tContent.focus();
+  }
+
+  function askEditChatMeta() {
+    var chat = state.chats.current;
+    if (!chat) { return; }
+    var modal = buildModal(t("chats.edit_meta"));
+    var form = document.createElement("div");
+    form.className = "chat-modal-form";
+
+    var fTitle = document.createElement("div");
+    fTitle.className = "chat-modal-field";
+    var lTitle = document.createElement("label");
+    lTitle.textContent = t("chats.field_title");
+    var iTitle = document.createElement("input");
+    iTitle.type = "text";
+    iTitle.dir = "auto";
+    iTitle.value = chat.title || "";
+    fTitle.appendChild(lTitle);
+    fTitle.appendChild(iTitle);
+    form.appendChild(fTitle);
+
+    var grid = document.createElement("div");
+    grid.className = "chat-modal-grid";
+
+    var fTime = document.createElement("div");
+    fTime.className = "chat-modal-field";
+    var lTime = document.createElement("label");
+    lTime.textContent = t("chats.field_time");
+    var iTime = document.createElement("input");
+    iTime.type = "datetime-local";
+    iTime.value = toDatetimeLocalValue(chat.chat_time);
+    fTime.appendChild(lTime);
+    fTime.appendChild(iTime);
+    grid.appendChild(fTime);
+
+    var fProj = document.createElement("div");
+    fProj.className = "chat-modal-field";
+    var lProj = document.createElement("label");
+    lProj.textContent = t("chats.field_project");
+    var iProj = document.createElement("input");
+    iProj.type = "text";
+    iProj.dir = "ltr";
+    iProj.placeholder = t("chats.field_project_placeholder");
+    iProj.value = chat.project || "";
+    fProj.appendChild(lProj);
+    fProj.appendChild(iProj);
+    attachProjectDatalist(fProj, iProj);
+    grid.appendChild(fProj);
+
+    var fSrc = document.createElement("div");
+    fSrc.className = "chat-modal-field";
+    var lSrc = document.createElement("label");
+    lSrc.textContent = t("chats.field_source");
+    var iSrc = document.createElement("input");
+    iSrc.type = "text";
+    iSrc.dir = "ltr";
+    iSrc.value = chat.source || "";
+    fSrc.appendChild(lSrc);
+    fSrc.appendChild(iSrc);
+    grid.appendChild(fSrc);
+
+    var fMod = document.createElement("div");
+    fMod.className = "chat-modal-field";
+    var lMod = document.createElement("label");
+    lMod.textContent = t("chats.field_model");
+    var iMod = document.createElement("input");
+    iMod.type = "text";
+    iMod.dir = "ltr";
+    iMod.value = chat.model || "";
+    fMod.appendChild(lMod);
+    fMod.appendChild(iMod);
+    grid.appendChild(fMod);
+
+    form.appendChild(grid);
+
+    var fTags = document.createElement("div");
+    fTags.className = "chat-modal-field";
+    var lTags = document.createElement("label");
+    lTags.textContent = t("chats.field_tags");
+    var iTags = document.createElement("input");
+    iTags.type = "text";
+    iTags.dir = "auto";
+    iTags.value = (chat.tags || []).join(", ");
+    fTags.appendChild(lTags);
+    fTags.appendChild(iTags);
+    form.appendChild(fTags);
+
+    var errP = document.createElement("p");
+    errP.className = "chat-composer-error";
+    errP.hidden = true;
+    form.appendChild(errP);
+
+    modal.body.appendChild(form);
+
+    var cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.textContent = t("web.cancel");
+    cancelBtn.addEventListener("click", closeModal);
+    modal.actions.appendChild(cancelBtn);
+
+    var saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "primary";
+    saveBtn.textContent = t("web.save");
+    saveBtn.addEventListener("click", function () {
+      var titleVal = iTitle.value.trim();
+      if (!titleVal) {
+        errP.textContent = t("chats.required_title");
+        errP.hidden = false;
+        return;
+      }
+      var payload = {
+        id: chat.id,
+        title: titleVal,
+        messages: chat.messages || [],
+        source: iSrc.value.trim(),
+        project: iProj.value.trim(),
+        model: iMod.value.trim(),
+        tags: iTags.value.split(",").map(function (s) { return s.trim(); }).filter(Boolean)
+      };
+      var parsedMs = fromDatetimeLocalValue(iTime.value);
+      if (parsedMs !== null) { payload.chat_time = parsedMs; }
+      call("vault.chat_save", payload).then(function (updated) {
+        closeModal();
+        state.chats.current = updated;
+        showToast(t("chats.saved"), "ok");
+        renderChatDetail();
+      }).catch(function (err) {
+        errP.textContent = errorText(err);
+        errP.hidden = false;
+      });
+    });
+    modal.actions.appendChild(saveBtn);
+    openModal(modal.root);
+    iTitle.focus();
+  }
+
+  function confirmDeleteChat(chatId, title) {
+    var modal = buildModal(t("chats.delete"));
+    var p = document.createElement("p");
+    p.textContent = t("chats.delete_confirm", { title: title || "" });
+    modal.body.appendChild(p);
+
+    var cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.textContent = t("web.cancel");
+    cancelBtn.addEventListener("click", closeModal);
+    modal.actions.appendChild(cancelBtn);
+
+    var delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "danger";
+    delBtn.textContent = t("chats.delete");
+    delBtn.addEventListener("click", function () {
+      call("vault.chat_delete", { id: chatId }).then(function () {
+        delete state.chats.selected[chatId];
+        closeModal();
+        showToast(t("chats.deleted"), "ok");
+        refreshChatsCount();
+        if (state.view === "chat") {
+          state.chats.current = null;
+          openChats();
+        } else {
+          if ((state.chats.items || []).length <= 1 && state.chats.page > 1) {
+            state.chats.page -= 1;
+          }
+          loadChats(false);
+        }
+      }).catch(function (err) {
+        showToast(errorText(err), "error");
+      });
+    });
+    modal.actions.appendChild(delBtn);
+    openModal(modal.root);
+  }
+
+  function confirmBulkDeleteChats() {
+    var ids = selectedChatIds();
+    if (!ids.length) { return; }
+    var modal = buildModal(t("chats.delete_selected"));
+    var p = document.createElement("p");
+    p.textContent = t("chats.delete_selected_confirm", { count: ids.length });
+    modal.body.appendChild(p);
+
+    var cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.textContent = t("web.cancel");
+    cancelBtn.addEventListener("click", closeModal);
+    modal.actions.appendChild(cancelBtn);
+
+    var delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "danger";
+    delBtn.textContent = t("chats.delete_selected");
+    delBtn.addEventListener("click", function () {
+      call("vault.chat_delete_many", { ids: ids }).then(function (res) {
+        var count = Number((res && res.count) || 0);
+        clearChatSelection();
+        closeModal();
+        showToast(t("chats.deleted_many", { count: count }), "ok");
+        refreshChatsCount();
+        var remaining = Math.max(0, (state.chats.total || 0) - count);
+        var maxPage = Math.max(1, Math.ceil(remaining / Number(state.chats.pageSize || 20)));
+        if (state.chats.page > maxPage) { state.chats.page = maxPage; }
+        loadChats(false);
+      }).catch(function (err) {
+        showToast(errorText(err), "error");
+      });
+    });
+    modal.actions.appendChild(delBtn);
+    openModal(modal.root);
+  }
+
   /* ----------------------------------------------------------- view panes */
   function showView(name) {
     if (typeof hideExcerptBubble === "function") { hideExcerptBubble(); }
@@ -4436,7 +5753,7 @@
     var enteringPane = $("#view-" + name);
     if (entering && enteringPane) { enteringPane.scrollTop = 0; }
     state.view = name;
-    ["welcome", "recents", "folder", "note", "search", "tags", "tag", "graph", "learn", "logs",
+    ["welcome", "recents", "chats", "chat", "folder", "note", "search", "tags", "tag", "graph", "learn", "logs",
      "about", "settings"].forEach(function (view) {
       var el = $("#view-" + view);
       if (el) { el.hidden = view !== name; }
@@ -7260,6 +8577,139 @@
     $("#btn-learn-open").addEventListener("click", function () {
       if (state.learnCard) { navigateNote(state.learnCard.path); }
     });
+    var chatNewBtn = $("#btn-chat-new");
+    if (chatNewBtn) { chatNewBtn.addEventListener("click", askNewChat); }
+    var chatsSearchForm = $("#chats-search-form");
+    if (chatsSearchForm) {
+      chatsSearchForm.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        var inp = $("#chats-search");
+        state.chats.query = inp ? inp.value.trim() : "";
+        loadChats(true);
+      });
+    }
+    var chatsSearchInput = $("#chats-search");
+    if (chatsSearchInput) {
+      chatsSearchInput.addEventListener("input", function () {
+        var clearB = $("#btn-chats-search-clear");
+        if (clearB) { clearB.hidden = !chatsSearchInput.value; }
+      });
+    }
+    var chatsClearBtn = $("#btn-chats-search-clear");
+    if (chatsClearBtn) {
+      chatsClearBtn.addEventListener("click", function () {
+        var inp = $("#chats-search");
+        if (inp) { inp.value = ""; }
+        state.chats.query = "";
+        loadChats(true);
+      });
+    }
+    var chatsThinkBtn = $("#btn-chats-search-thinking");
+    if (chatsThinkBtn) {
+      chatsThinkBtn.addEventListener("click", function () {
+        state.chats.includeThinking = !state.chats.includeThinking;
+        loadChats(true);
+      });
+    }
+    var chatsSelPageBtn = $("#btn-chats-select-page");
+    if (chatsSelPageBtn) { chatsSelPageBtn.addEventListener("click", toggleSelectChatPage); }
+    var chatsBulkDelBtn = $("#btn-chats-bulk-delete");
+    if (chatsBulkDelBtn) { chatsBulkDelBtn.addEventListener("click", confirmBulkDeleteChats); }
+    var chatsClearSelBtn = $("#btn-chats-clear-sel");
+    if (chatsClearSelBtn) { chatsClearSelBtn.addEventListener("click", clearChatSelection); }
+    var chatsSortSel = $("#chats-sort");
+    if (chatsSortSel) {
+      chatsSortSel.addEventListener("change", function () {
+        state.chats.sort = chatsSortSel.value || "time_desc";
+        loadChats(true);
+      });
+    }
+    var chatsProjSel = $("#chats-filter-project");
+    if (chatsProjSel) {
+      chatsProjSel.addEventListener("change", function () {
+        state.chats.projectFilter = chatsProjSel.value || "";
+        loadChats(true);
+      });
+    }
+    var chatsSrcSel = $("#chats-filter-source");
+    if (chatsSrcSel) {
+      chatsSrcSel.addEventListener("change", function () {
+        state.chats.sourceFilter = chatsSrcSel.value || "";
+        loadChats(true);
+      });
+    }
+    var chatsModSel = $("#chats-filter-model");
+    if (chatsModSel) {
+      chatsModSel.addEventListener("change", function () {
+        state.chats.modelFilter = chatsModSel.value || "";
+        loadChats(true);
+      });
+    }
+    var chatsTagSel = $("#chats-filter-tag");
+    if (chatsTagSel) {
+      chatsTagSel.addEventListener("change", function () {
+        state.chats.tagFilter = chatsTagSel.value || "";
+        loadChats(true);
+      });
+    }
+    var chatsThinkFilterSel = $("#chats-filter-thinking");
+    if (chatsThinkFilterSel) {
+      chatsThinkFilterSel.addEventListener("change", function () {
+        state.chats.thinkingFilter = chatsThinkFilterSel.value;
+        loadChats(true);
+      });
+    }
+    var chatsDateSel = $("#chats-filter-date");
+    if (chatsDateSel) {
+      chatsDateSel.addEventListener("change", function () {
+        state.chats.datePreset = chatsDateSel.value || "";
+        if (state.chats.datePreset !== "custom") {
+          state.chats.dateFrom = "";
+          state.chats.dateTo = "";
+        }
+        renderChatsFilters();
+        loadChats(true);
+      });
+    }
+    var chatsDateFrom = $("#chats-date-from");
+    if (chatsDateFrom) {
+      chatsDateFrom.addEventListener("change", function () {
+        state.chats.dateFrom = chatsDateFrom.value || "";
+        loadChats(true);
+      });
+    }
+    var chatsDateTo = $("#chats-date-to");
+    if (chatsDateTo) {
+      chatsDateTo.addEventListener("change", function () {
+        state.chats.dateTo = chatsDateTo.value || "";
+        loadChats(true);
+      });
+    }
+    var chatsClearFiltersBtn = $("#btn-chats-clear-filters");
+    if (chatsClearFiltersBtn) { chatsClearFiltersBtn.addEventListener("click", clearChatFilters); }
+    var chatsPageSizeSel = $("#chats-page-size");
+    if (chatsPageSizeSel) {
+      chatsPageSizeSel.addEventListener("change", function () {
+        state.chats.pageSize = Number(chatsPageSizeSel.value) || 20;
+        loadChats(true);
+      });
+    }
+    var chatToggleThinkBtn = $("#btn-chat-toggle-thinking");
+    if (chatToggleThinkBtn) { chatToggleThinkBtn.addEventListener("click", toggleAllChatThinking); }
+    var chatAddMsgBtn = $("#btn-chat-add-msg");
+    if (chatAddMsgBtn) { chatAddMsgBtn.addEventListener("click", askAppendMessage); }
+    var chatEditBtn = $("#btn-chat-edit");
+    if (chatEditBtn) { chatEditBtn.addEventListener("click", askEditChatMeta); }
+    var chatCopyBtn = $("#btn-chat-copy");
+    if (chatCopyBtn) { chatCopyBtn.addEventListener("click", copyChatAsMarkdown); }
+    var chatDeleteBtn = $("#btn-chat-delete");
+    if (chatDeleteBtn) {
+      chatDeleteBtn.addEventListener("click", function () {
+        if (state.chats.current) {
+          confirmDeleteChat(state.chats.current.id, state.chats.current.title);
+        }
+      });
+    }
     var noteMenu = $("#note-menu");
     var noteMenuButton = $("#btn-note-menu");
     if (noteMenu && noteMenuButton) {

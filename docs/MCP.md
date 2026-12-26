@@ -121,6 +121,13 @@ All tools accept a JSON object and return an object. Paths use the vault-absolut
 | `secret_request_status` | `request_id` (req) | `{"request_id","status":"pending"\|"shown"\|"denied"\|"expired"\|"unknown","path","temp_path","temp_expires_at"}` — quiet poll (no access-log row); `temp_path` is the approved-for-agent copy, `null` otherwise |
 | `get_access_log` | `limit` (default 100), `offset`, `source` (`ui`/`mcp`/`socket`), `outcome` (`allow`/`deny`/`error`) | `{"count","entries":[{ts,iso,source,role,tool,target_path,outcome,code,details,session}]}` |
 | `sync_journal` | `max_ops` (optional slice size) | `{"pushed","push_failed","applied","duplicates","gaps","conflicts","pending","more"}` — the multi-device (operation log) sync: publishes this device's pending changes and applies every peer's; call it after writing so the other devices see the change. Journal-mode vaults only (`SYNC_MODE_LEGACY` otherwise); `more: true` means call again |
+| `save_chat` | `title` (req), `messages` (req: `[{role,content,thinking?,timestamp?}]`), `chat_time?` (ISO-8601 or epoch s/ms), `source?`, `project?`, `model?`, `tags?`, `id?` | saves or updates an encrypted chat log with historical timestamp; returns full chat plus `created` |
+| `append_chat_messages` | `id` (req), `messages` (req), `title?`, `chat_time?`, `project?`, `tags?` | appends messages to an existing chat log; returns updated chat plus `appended` |
+| `list_chats` | `limit?` (default 50), `offset?`, `source?`, `project?`, `model?`, `tag?`, `has_thinking?`, `sort?`, `from_time?`, `to_time?` | `{"chats":[…],"total","limit","offset","sources":[…],"facets":{sources,projects,models,tags}}` |
+| `get_chat` | `id` (req), `include_thinking?` (default true) | full chat dict including messages (and optional `thinking` traces) |
+| `search_chats` | `query` (req), `limit?`, `offset?`, `source?`, `project?`, `model?`, `tag?`, `has_thinking?`, `include_thinking?` (default true), `sort?`, `from_time?`, `to_time?` | `{"query","count","total","limit","offset","results":[…],"facets":{…}}` |
+| `delete_chat` | `id` (req) | `{"deleted":true,"id"}` |
+| `delete_chats` | `ids` (req: array of chat ids) | `{"deleted":[…],"not_found":[…],"count"}` |
 
 Agent-facing rules:
 
@@ -177,7 +184,7 @@ When the vault is locked (or the daemon is not running):
 
 | works while locked | fails while locked |
 |---|---|
-| `vault_status`, `list_folder`, `search_filenames`, `all_tags`, `files_by_tag`, `relations`, `graph`, `semantic_status`, `get_access_log`, `resources/read` of `vault://status` | every content tool, `set_relations`, `read_folder_note`, `read_file_note`, `digest`, `request_open_secret`, `resources/read` of a note |
+| `vault_status`, `list_folder`, `search_filenames`, `all_tags`, `files_by_tag`, `relations`, `graph`, `semantic_status`, `get_access_log`, `resources/read` of `vault://status` | every content tool, `set_relations`, `read_folder_note`, `read_file_note`, `digest`, `request_open_secret`, `resources/read` of a note, and all chat tools (`save_chat`, `append_chat_messages`, `list_chats`, `get_chat`, `search_chats`, `delete_chat`, `delete_chats`) |
 
 Failure is `-32000` with `data.code = "VAULT_LOCKED"` when locked, or `-32000` with
 `data.code = "VAULT_NOT_RUNNING"` when no app is running. The bridge never starts the

@@ -86,6 +86,10 @@ _MUTATING_METHODS = frozenset(
         "vault.learning_excerpt_reset",
         "vault.learning_excerpt_stop",
         "vault.resolve_conflict",
+        "vault.chat_save",
+        "vault.chat_append",
+        "vault.chat_delete",
+        "vault.chat_delete_many",
     }
 )
 
@@ -364,6 +368,10 @@ class Service:
             value = params.get(key)
             if isinstance(value, str) and value:
                 return value
+        for key in ("id", "chat_id"):
+            value = params.get(key)
+            if isinstance(value, str) and value:
+                return f"chats/{value}"
         return None
 
     @staticmethod
@@ -1501,6 +1509,128 @@ class Service:
             ],
         }
 
+    # ------------------------------------------------------------------ chat logs
+    def _chat_id_param(self, params: dict) -> str:
+        raw = params.get("id")
+        if raw is None or raw == "":
+            raw = params.get("chat_id")
+        if not isinstance(raw, str) or not raw.strip():
+            raise BadRequest("missing_param", details={"param": "id"})
+        return raw
+
+    @staticmethod
+    def _opt_bool(params: dict, key: str) -> bool | None:
+        if key not in params or params[key] is None or params[key] == "":
+            return None
+        val = params[key]
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            low = val.strip().lower()
+            if low in ("true", "1", "yes"):
+                return True
+            if low in ("false", "0", "no"):
+                return False
+            return None
+        return bool(val)
+
+    def _h_chat_save(self, params: dict, role: str, session_id: str) -> dict:
+        """Create or update an encrypted text chat log with historical timestamp."""
+        title = self._text(self._require(params, "title"), param="title")
+        messages = self._require(params, "messages")
+        chat_time = params.get("chat_time")
+        if chat_time is None or chat_time == "":
+            chat_time = params.get("timestamp")
+        chat_id = params.get("id")
+        if chat_id is None or chat_id == "":
+            chat_id = params.get("chat_id")
+        return self.session.save_chat(
+            title=title,
+            messages=messages,
+            chat_time=chat_time,
+            source=str(params.get("source") or ""),
+            project=str(params.get("project") or ""),
+            model=str(params.get("model") or ""),
+            tags=params.get("tags"),
+            chat_id=str(chat_id) if chat_id is not None and chat_id != "" else None,
+            actor=role,
+        )
+
+    def _h_chat_append(self, params: dict, role: str, session_id: str) -> dict:
+        """Append messages to an existing encrypted chat log."""
+        chat_id = self._chat_id_param(params)
+        messages = self._require(params, "messages")
+        title = params.get("title")
+        if title is not None:
+            title = self._text(title, param="title")
+        project = params.get("project")
+        if project is not None:
+            project = str(project)
+        return self.session.append_chat_messages(
+            chat_id,
+            messages,
+            title=title,
+            chat_time=params.get("chat_time"),
+            project=project,
+            tags=params.get("tags"),
+            actor=role,
+        )
+
+    def _h_chat_list(self, params: dict, role: str, session_id: str) -> dict:
+        """List saved chat log summaries with rich filters, sorting, and pagination."""
+        return self.session.list_chats(
+            limit=int(params.get("limit", 50)),
+            offset=int(params.get("offset", 0)),
+            source=str(params.get("source") or "") or None,
+            project=str(params.get("project") or "") or None,
+            model=str(params.get("model") or "") or None,
+            tag=str(params.get("tag") or "") or None,
+            has_thinking=self._opt_bool(params, "has_thinking"),
+            from_time=params.get("from_time"),
+            to_time=params.get("to_time"),
+            sort=str(params.get("sort") or "time_desc"),
+            actor=role,
+        )
+
+    def _h_chat_get(self, params: dict, role: str, session_id: str) -> dict:
+        """Return a single full chat log by id."""
+        chat_id = self._chat_id_param(params)
+        include_thinking = bool(params.get("include_thinking", True))
+        return self.session.get_chat(
+            chat_id,
+            include_thinking=include_thinking,
+            actor=role,
+        )
+
+    def _h_chat_search(self, params: dict, role: str, session_id: str) -> dict:
+        """Search encrypted chat logs by title, project, message text, and optional thinking."""
+        query = self._text(self._require(params, "query"), param="query")
+        return self.session.search_chats(
+            query,
+            limit=int(params.get("limit", 50)),
+            offset=int(params.get("offset", 0)),
+            source=str(params.get("source") or "") or None,
+            project=str(params.get("project") or "") or None,
+            model=str(params.get("model") or "") or None,
+            tag=str(params.get("tag") or "") or None,
+            has_thinking=self._opt_bool(params, "has_thinking"),
+            include_thinking=bool(params.get("include_thinking", True)),
+            from_time=params.get("from_time"),
+            to_time=params.get("to_time"),
+            sort=str(params.get("sort") or "relevance"),
+            actor=role,
+        )
+
+    def _h_chat_delete(self, params: dict, role: str, session_id: str) -> dict:
+        """Delete an encrypted chat log by id."""
+        chat_id = self._chat_id_param(params)
+        return self.session.delete_chat(chat_id, actor=role)
+
+    def _h_chat_delete_many(self, params: dict, role: str, session_id: str) -> dict:
+        """Delete multiple encrypted chat logs by id list."""
+        ids = self._require(params, "ids")
+        return self.session.delete_chats(ids, actor=role)
+
     # ------------------------------------------------------------------- routing
     _ROUTES: dict[str, tuple[Any, frozenset[str]]] = {
         "vault.status": (_h_status, _BOTH),
@@ -1573,6 +1703,13 @@ class Service:
         "vault.sync_release": (_h_sync_release, _UI_ONLY),
         "vault.stats": (_h_stats, _BOTH),
         "vault.verify_blobs": (_h_verify_blobs, _UI_ONLY),
+        "vault.chat_save": (_h_chat_save, _BOTH),
+        "vault.chat_append": (_h_chat_append, _BOTH),
+        "vault.chat_list": (_h_chat_list, _BOTH),
+        "vault.chat_get": (_h_chat_get, _BOTH),
+        "vault.chat_search": (_h_chat_search, _BOTH),
+        "vault.chat_delete": (_h_chat_delete, _BOTH),
+        "vault.chat_delete_many": (_h_chat_delete_many, _BOTH),
         "vault.recent": (_h_recent, _BOTH),
         "vault.tree": (_h_tree, _UI_ONLY),
         "vault.all_tags": (_h_all_tags, _BOTH),

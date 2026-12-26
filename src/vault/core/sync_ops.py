@@ -215,7 +215,7 @@ class OpsTransport:
         def one(op: dict[str, Any]) -> str | None:
             payload = dict(op.get("payload") or {})
             # Content first: a peer must never see an op whose blob is not in the bucket yet.
-            if str(op.get("kind")) == "put" and payload.get("blob_id"):
+            if str(op.get("kind")) in ("put", "chat") and payload.get("blob_id"):
                 if not self._upload_blob(str(payload["blob_id"]), existing):
                     report()
                     return None
@@ -342,7 +342,7 @@ class OpsTransport:
                     gaps.append({"client": client, "missing": [], "at": seq})
                     break
                 payload = dict(op.get("payload") or {})
-                if str(op.get("kind")) == "put" and payload.get("blob_id"):
+                if str(op.get("kind")) in ("put", "chat") and payload.get("blob_id"):
                     if not self._ensure_blob(str(payload["blob_id"])):
                         # The op object is published, so its blob was there when it went out; one
                         # that is gone now can never be applied, and stopping here would freeze

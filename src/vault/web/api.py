@@ -66,6 +66,10 @@ MUTATING_METHODS = frozenset(
         "vault.sync_now",
         "vault.sync_acquire",
         "vault.sync_release",
+        "vault.chat_save",
+        "vault.chat_append",
+        "vault.chat_delete",
+        "vault.chat_delete_many",
     }
 )
 

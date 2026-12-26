@@ -42,7 +42,11 @@ INSTRUCTIONS = (
     "{label: 'متولد', value: '۱۳۶۰'}]) writes the rows (label = the relation type; value = plain "
     "text; target = another note), relations(path) reads them back and graph() returns every edge. "
     "search_entities(query) finds an entity by its name or any field — call it before creating an "
-    "entity and whenever a person or company comes up, so the same one is never duplicated."
+    "entity and whenever a person or company comes up, so the same one is never duplicated. "
+    "Chat logs: use save_chat (with chat_time set to when the conversation happened, source set "
+    "to the agent/platform name, and optional per-message thinking) and append_chat_messages to "
+    "archive text conversations so they can be shared across agents. Use list_chats, get_chat, "
+    "and search_chats to recall prior conversations."
 )
 
 HEADLESS_INSTRUCTIONS = (
@@ -56,7 +60,11 @@ HEADLESS_INSTRUCTIONS = (
     "{label: 'متولد', value: '۱۳۶۰'}]) writes the rows (label = the relation type; value = plain "
     "text; target = another note), relations(path) reads them back and graph() returns every edge. "
     "search_entities(query) finds an entity by its name or any field — call it before creating an "
-    "entity and whenever a person or company comes up, so the same one is never duplicated."
+    "entity and whenever a person or company comes up, so the same one is never duplicated. "
+    "Chat logs: use save_chat (with chat_time set to when the conversation happened, source set "
+    "to the agent/platform name, and optional per-message thinking) and append_chat_messages to "
+    "archive text conversations so they can be shared across agents. Use list_chats, get_chat, "
+    "and search_chats to recall prior conversations."
 )
 
 #: Tools that require a local desktop GUI or local tmpfs file handoff.
@@ -80,6 +88,10 @@ READ_ONLY_EXCLUDED_TOOLS: frozenset[str] = frozenset(
         "learning_stop",
         "semantic_reindex",
         "sync_journal",
+        "save_chat",
+        "append_chat_messages",
+        "delete_chat",
+        "delete_chats",
     }
 )
 
@@ -529,6 +541,155 @@ _TOOL_SPECS: list[dict[str, Any]] = [
         },
         [],
         _forward("vault.access_log"),
+    ),
+    _tool(
+        "save_chat",
+        "Save or update an encrypted text chat log with its original historical timestamp "
+        "(chat_time as ISO-8601 string or epoch seconds/ms). Each message has role, content, "
+        "optional thinking trace, and optional per-message timestamp. Encrypted at rest and "
+        "searchable across agents.",
+        {
+            "title": {"type": "string"},
+            "chat_time": {
+                "type": ["string", "integer", "number"],
+                "description": "When the chat occurred (ISO-8601 e.g. '2026-05-12T14:30:00+03:30' or epoch s/ms).",
+            },
+            "source": {
+                "type": "string",
+                "description": "Agent/platform name (e.g. 'claude', 'gemini', 'chatgpt', 'antigravity', 'hermes').",
+            },
+            "project": {
+                "type": "string",
+                "description": "Optional project/repo name this chat belongs to (e.g. 'secure-vault', 'najm-portal').",
+            },
+            "model": {"type": "string", "description": "Optional model identifier."},
+            "tags": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Optional tags for categorizing the chat.",
+            },
+            "id": {
+                "type": "string",
+                "description": "Optional stable chat id to update an existing log idempotently.",
+            },
+            "messages": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "role": {"type": "string", "enum": ["user", "assistant", "system"]},
+                        "content": {"type": "string"},
+                        "thinking": {
+                            "type": "string",
+                            "description": "Optional reasoning/thinking trace for this message.",
+                        },
+                        "timestamp": {
+                            "type": ["string", "integer", "number"],
+                            "description": "Optional per-message timestamp (ISO-8601 or epoch s/ms).",
+                        },
+                    },
+                    "required": ["role", "content"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        ["title", "messages"],
+        _forward("vault.chat_save"),
+    ),
+    _tool(
+        "append_chat_messages",
+        "Append one or more text messages to an existing encrypted chat log.",
+        {
+            "id": {"type": "string"},
+            "title": {"type": "string"},
+            "chat_time": {"type": ["string", "integer", "number"]},
+            "project": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "messages": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "role": {"type": "string", "enum": ["user", "assistant", "system"]},
+                        "content": {"type": "string"},
+                        "thinking": {"type": "string"},
+                        "timestamp": {"type": ["string", "integer", "number"]},
+                    },
+                    "required": ["role", "content"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        ["id", "messages"],
+        _forward("vault.chat_append"),
+    ),
+    _tool(
+        "list_chats",
+        "List saved encrypted chat log summaries with filters, sorting, facets, and pagination.",
+        {
+            "limit": {"type": "integer", "default": 50},
+            "offset": {"type": "integer", "default": 0},
+            "source": {"type": "string"},
+            "project": {"type": "string", "description": "Filter by project name, or '__none__' for chats with no project."},
+            "model": {"type": "string"},
+            "tag": {"type": "string"},
+            "has_thinking": {"type": "boolean"},
+            "sort": {"type": "string", "enum": ["time_desc", "time_asc", "messages_desc", "title_asc"]},
+            "from_time": {"type": ["string", "integer", "number"]},
+            "to_time": {"type": ["string", "integer", "number"]},
+        },
+        [],
+        _forward("vault.chat_list"),
+    ),
+    _tool(
+        "get_chat",
+        "Fetch a full saved chat log (messages and optional thinking traces) by id.",
+        {
+            "id": {"type": "string"},
+            "include_thinking": {"type": "boolean", "default": True},
+        },
+        ["id"],
+        _forward("vault.chat_get"),
+    ),
+    _tool(
+        "search_chats",
+        "Full-text search across saved encrypted chat logs (titles, projects, message text, "
+        "and optionally thinking traces), with filters, sorting, facets, and pagination.",
+        {
+            "query": {"type": "string"},
+            "limit": {"type": "integer", "default": 50},
+            "offset": {"type": "integer", "default": 0},
+            "source": {"type": "string"},
+            "project": {"type": "string"},
+            "model": {"type": "string"},
+            "tag": {"type": "string"},
+            "has_thinking": {"type": "boolean"},
+            "include_thinking": {"type": "boolean", "default": True},
+            "sort": {"type": "string", "enum": ["relevance", "time_desc", "time_asc", "messages_desc", "title_asc"]},
+            "from_time": {"type": ["string", "integer", "number"]},
+            "to_time": {"type": ["string", "integer", "number"]},
+        },
+        ["query"],
+        _forward("vault.chat_search"),
+    ),
+    _tool(
+        "delete_chat",
+        "Delete an encrypted chat log by id.",
+        {"id": {"type": "string"}},
+        ["id"],
+        _forward("vault.chat_delete"),
+    ),
+    _tool(
+        "delete_chats",
+        "Delete multiple encrypted chat logs by id list.",
+        {
+            "ids": {
+                "type": "array",
+                "items": {"type": "string"},
+            }
+        },
+        ["ids"],
+        _forward("vault.chat_delete_many"),
     ),
 ]
 

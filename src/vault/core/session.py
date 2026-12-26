@@ -33,6 +33,7 @@ from ..errors import (
     VaultLocked,
 )
 from ..util import is_within, normalize_vault_path, now_ms, sha256_hex, wipe
+from . import chats as chats_mod
 from . import credentials
 from . import journal as journal_mod
 from . import search as search_mod
@@ -316,11 +317,17 @@ class VaultSession:
                         indexed += 1
                 if progress is not None and (position % 25 == 0 or position == len(files)):
                     progress("reindex", position, len(files))
+            chats_reindexed = self._store.reindex_chats()
             self._store.vacuum()
             self._store.flush()
         finally:
             self._suppress_log = previous
-        return {"dropped": dropped, "indexed": indexed, "files": len(files)}
+        return {
+            "dropped": dropped,
+            "indexed": indexed,
+            "files": len(files),
+            "chats_indexed": chats_reindexed,
+        }
 
     def index_semantics(
         self,
@@ -2422,6 +2429,358 @@ class VaultSession:
             "hunks": hunks,
         }
 
+    # ------------------------------------------------------------------ chat logs
+    @staticmethod
+    def _public_chat(chat: dict[str, Any], *, include_thinking: bool = True) -> dict[str, Any]:
+        """Strip internal storage fields and optionally omit ``thinking`` traces."""
+        out = {k: v for k, v in chat.items() if k != "blob_id"}
+        if "messages" in out:
+            msgs: list[dict[str, Any]] = []
+            for m in out["messages"]:
+                if include_thinking:
+                    msgs.append(dict(m))
+                else:
+                    msgs.append({k: v for k, v in m.items() if k != "thinking"})
+            out["messages"] = msgs
+        return out
+
+    def save_chat(
+        self,
+        *,
+        title: str,
+        messages: list[dict[str, Any]],
+        chat_time: Any = None,
+        source: str = "",
+        project: str = "",
+        model: str = "",
+        tags: Any = None,
+        chat_id: str | None = None,
+        actor: str = SOURCE_UI,
+    ) -> dict[str, Any]:
+        """Save or update an encrypted text chat log with historical timestamp."""
+        self._require_unlocked()
+        self._require_writable("save_chat")
+        cid = chats_mod.validate_chat_id(chat_id)
+        norm_title = chats_mod.normalize_title(title)
+        norm_msgs = chats_mod.normalize_messages(messages)
+        norm_source = chats_mod.normalize_source(source)
+        norm_project = chats_mod.normalize_project(project)
+        norm_model = chats_mod.normalize_model(model)
+        norm_tags = chats_mod.normalize_tags(tags)
+        parsed_time = chats_mod.parse_timestamp(chat_time)
+        existing = self.store.get_chat(cid)
+        created = existing is None
+        moment = now_ms()
+        created_at = int(existing["created_at"]) if existing is not None else moment
+        record = {
+            "id": cid,
+            "title": norm_title,
+            "chat_time": parsed_time,
+            "source": norm_source,
+            "project": norm_project,
+            "model": norm_model,
+            "tags": norm_tags,
+            "messages": norm_msgs,
+            "created_at": created_at,
+            "updated_at": moment,
+        }
+        blob_id, _, _ = self.fs.write_blob(
+            chats_mod.serialize_chat_blob(record), sensitivity="normal"
+        )
+        record["blob_id"] = blob_id
+        saved = self.store.upsert_chat(record)
+        self.flush()
+        self._journal_op(
+            "chat",
+            f"chats/{cid}",
+            bump=False,
+            action="upsert",
+            chat_id=cid,
+            blob_id=blob_id,
+            updated_at=moment,
+        )
+        self._log(source=actor, tool="save_chat", target_path=f"chats/{cid}", outcome="allow")
+        self._emit_activity(
+            kind="write",
+            tool="save_chat",
+            path=f"chats/{cid}",
+            sensitivity="normal",
+            outcome="allow",
+        )
+        out = self._public_chat(saved, include_thinking=True)
+        out["created"] = created
+        return out
+
+    def append_chat_messages(
+        self,
+        chat_id: str,
+        messages: list[dict[str, Any]],
+        *,
+        title: str | None = None,
+        chat_time: Any = None,
+        project: str | None = None,
+        tags: Any = None,
+        actor: str = SOURCE_UI,
+    ) -> dict[str, Any]:
+        """Append messages to an existing encrypted chat log."""
+        self._require_unlocked()
+        self._require_writable("append_chat_messages")
+        cid = chats_mod.validate_chat_id(chat_id)
+        existing = self.store.get_chat(cid)
+        if existing is None:
+            raise NotFound("chat_not_found", details={"id": cid})
+        new_msgs = chats_mod.normalize_messages(messages)
+        if not new_msgs:
+            raise BadRequest("empty_messages")
+        moment = now_ms()
+        record = {
+            "id": cid,
+            "title": chats_mod.normalize_title(title) if title is not None else existing["title"],
+            "chat_time": (
+                chats_mod.parse_timestamp(chat_time)
+                if chat_time is not None and chat_time != ""
+                else int(existing["chat_time"])
+            ),
+            "source": existing["source"],
+            "project": (
+                chats_mod.normalize_project(project)
+                if project is not None
+                else str(existing.get("project") or "")
+            ),
+            "model": existing["model"],
+            "tags": chats_mod.normalize_tags(tags) if tags is not None else list(existing["tags"]),
+            "messages": list(existing["messages"]) + new_msgs,
+            "created_at": int(existing["created_at"]),
+            "updated_at": moment,
+        }
+        blob_id, _, _ = self.fs.write_blob(
+            chats_mod.serialize_chat_blob(record), sensitivity="normal"
+        )
+        record["blob_id"] = blob_id
+        saved = self.store.upsert_chat(record)
+        self.flush()
+        self._journal_op(
+            "chat",
+            f"chats/{cid}",
+            bump=False,
+            action="upsert",
+            chat_id=cid,
+            blob_id=blob_id,
+            updated_at=moment,
+        )
+        self._log(
+            source=actor,
+            tool="append_chat_messages",
+            target_path=f"chats/{cid}",
+            outcome="allow",
+        )
+        self._emit_activity(
+            kind="write",
+            tool="append_chat_messages",
+            path=f"chats/{cid}",
+            sensitivity="normal",
+            outcome="allow",
+        )
+        out = self._public_chat(saved, include_thinking=True)
+        out["appended"] = len(new_msgs)
+        return out
+
+    def list_chats(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        source: str | None = None,
+        project: str | None = None,
+        model: str | None = None,
+        tag: str | None = None,
+        has_thinking: bool | None = None,
+        from_time: Any = None,
+        to_time: Any = None,
+        sort: str = "time_desc",
+        actor: str = SOURCE_UI,
+    ) -> dict[str, Any]:
+        """List saved chat log summaries ordered by ``sort`` with rich filters and facets."""
+        self._require_unlocked()
+        f_time = (
+            chats_mod.parse_timestamp(from_time)
+            if from_time is not None and from_time != ""
+            else None
+        )
+        t_time = (
+            chats_mod.parse_timestamp(to_time)
+            if to_time is not None and to_time != ""
+            else None
+        )
+        lim = max(1, min(int(limit), 200))
+        off = max(0, int(offset))
+        items, total = self.store.list_chats(
+            limit=lim,
+            offset=off,
+            source=source or None,
+            project=project or None,
+            model=model or None,
+            tag=tag or None,
+            has_thinking=has_thinking,
+            from_time=f_time,
+            to_time=t_time,
+            sort=sort,
+        )
+        public_items = [self._public_chat(item) for item in items]
+        self._log(source=actor, tool="list_chats", target_path="chats", outcome="allow")
+        return {
+            "chats": public_items,
+            "total": total,
+            "limit": lim,
+            "offset": off,
+            "sources": self.store.chat_sources(),
+            "facets": self.store.chat_facets(),
+        }
+
+    def get_chat(
+        self,
+        chat_id: str,
+        *,
+        include_thinking: bool = True,
+        actor: str = SOURCE_UI,
+    ) -> dict[str, Any]:
+        """Return a single full chat log by id."""
+        self._require_unlocked()
+        cid = chats_mod.validate_chat_id(chat_id)
+        chat = self.store.get_chat(cid)
+        if chat is None:
+            raise NotFound("chat_not_found", details={"id": cid})
+        self._log(source=actor, tool="get_chat", target_path=f"chats/{cid}", outcome="allow")
+        return self._public_chat(chat, include_thinking=bool(include_thinking))
+
+    def search_chats(
+        self,
+        query: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        source: str | None = None,
+        project: str | None = None,
+        model: str | None = None,
+        tag: str | None = None,
+        has_thinking: bool | None = None,
+        include_thinking: bool = True,
+        from_time: Any = None,
+        to_time: Any = None,
+        sort: str = "relevance",
+        actor: str = SOURCE_UI,
+    ) -> dict[str, Any]:
+        """Search encrypted chat logs by title, project, message text, and optional thinking."""
+        self._require_unlocked()
+        if not isinstance(query, str) or not query.strip():
+            raise BadRequest("empty_query")
+        f_time = (
+            chats_mod.parse_timestamp(from_time)
+            if from_time is not None and from_time != ""
+            else None
+        )
+        t_time = (
+            chats_mod.parse_timestamp(to_time)
+            if to_time is not None and to_time != ""
+            else None
+        )
+        lim = max(1, min(int(limit), 200))
+        off = max(0, int(offset))
+        results, total = self.store.search_chats(
+            query,
+            limit=lim,
+            offset=off,
+            source=source or None,
+            project=project or None,
+            model=model or None,
+            tag=tag or None,
+            has_thinking=has_thinking,
+            include_thinking=bool(include_thinking),
+            from_time=f_time,
+            to_time=t_time,
+            sort=sort,
+        )
+        self._log(source=actor, tool="search_chats", target_path="chats", outcome="allow")
+        return {
+            "query": query,
+            "count": len(results),
+            "total": total,
+            "limit": lim,
+            "offset": off,
+            "results": results,
+            "facets": self.store.chat_facets(),
+        }
+
+    def delete_chat(self, chat_id: str, *, actor: str = SOURCE_UI) -> dict[str, Any]:
+        """Delete an encrypted chat log by id."""
+        self._require_unlocked()
+        self._require_writable("delete_chat")
+        cid = chats_mod.validate_chat_id(chat_id)
+        removed = self.store.delete_chat(cid)
+        if not removed:
+            raise NotFound("chat_not_found", details={"id": cid})
+        self.flush()
+        self._journal_op(
+            "chat",
+            f"chats/{cid}",
+            bump=False,
+            action="delete",
+            chat_id=cid,
+        )
+        self._log(source=actor, tool="delete_chat", target_path=f"chats/{cid}", outcome="allow")
+        self._emit_activity(
+            kind="delete",
+            tool="delete_chat",
+            path=f"chats/{cid}",
+            sensitivity="normal",
+            outcome="allow",
+        )
+        return {"deleted": True, "id": cid}
+
+    def delete_chats(self, chat_ids: list[str], *, actor: str = SOURCE_UI) -> dict[str, Any]:
+        """Delete multiple encrypted chat logs in one batch."""
+        self._require_unlocked()
+        self._require_writable("delete_chats")
+        if not isinstance(chat_ids, list) or not chat_ids:
+            raise BadRequest("invalid_chat_ids")
+        validated: list[str] = []
+        seen: set[str] = set()
+        for raw in chat_ids:
+            cid = chats_mod.validate_chat_id(raw)
+            if cid not in seen:
+                seen.add(cid)
+                validated.append(cid)
+        deleted = self.store.delete_chats(validated)
+        if deleted:
+            self.flush()
+            for cid in deleted:
+                self._journal_op(
+                    "chat",
+                    f"chats/{cid}",
+                    bump=False,
+                    action="delete",
+                    chat_id=cid,
+                )
+            self._log(
+                source=actor,
+                tool="delete_chats",
+                target_path=f"chats ({len(deleted)})",
+                outcome="allow",
+            )
+            self._emit_activity(
+                kind="delete",
+                tool="delete_chats",
+                path=f"chats ({len(deleted)})",
+                sensitivity="normal",
+                outcome="allow",
+            )
+        deleted_set = set(deleted)
+        return {
+            "deleted": deleted,
+            "not_found": [cid for cid in validated if cid not in deleted_set],
+            "count": len(deleted),
+        }
+
     # ---------------------------------------------------------------------- search
     def search_filenames(
         self,
@@ -2572,8 +2931,29 @@ class VaultSession:
         conflict); a learning mark is personal study bookkeeping, so it never conflicts.
         """
         kind = str(op.get("kind") or "")
-        if kind not in ("note", "learning"):
+        if kind not in ("note", "learning", "chat"):
             return None
+        if kind == "chat":
+            payload = dict(op.get("payload") or {})
+            chat_id = str(payload.get("chat_id") or "")
+            if not chat_id:
+                return "applied"
+            action = str(payload.get("action") or "upsert")
+            if action == "delete":
+                self.store.delete_chat(chat_id)
+                self.flush()
+                return "applied"
+            blob_id = str(payload.get("blob_id") or "")
+            if not blob_id:
+                return "applied"
+            raw = self.fs.read_bytes(
+                {"blob_id": blob_id, "encrypted": 1, "sensitivity": "normal"}
+            )
+            record = chats_mod.parse_chat_blob(raw)
+            record["blob_id"] = blob_id
+            self.store.upsert_chat(record)
+            self.flush()
+            return "applied"
         index = self._require_index()
         path = normalize_vault_path(str(op.get("path") or ""))
         row = index.get_file(path)
@@ -2715,6 +3095,26 @@ class VaultSession:
             )
             learning += 1
 
+        chats_migrated = 0
+        for chat in self.store.all_chats_raw():
+            blob_id = chat.get("blob_id")
+            if not blob_id:
+                blob_id, _, _ = self.fs.write_blob(
+                    chats_mod.serialize_chat_blob(chat), sensitivity="normal"
+                )
+                chat["blob_id"] = blob_id
+                self.store.upsert_chat(chat)
+            self._journal_op(
+                "chat",
+                f"chats/{chat['id']}",
+                bump=False,
+                action="upsert",
+                chat_id=chat["id"],
+                blob_id=blob_id,
+                updated_at=int(chat.get("updated_at") or now_ms()),
+            )
+            chats_migrated += 1
+
         index.kv_set("sync.journal_seeded", "1")
         self.set_sync_mode("journal")
         self.flush()
@@ -2724,6 +3124,7 @@ class VaultSession:
             "files": files,
             "notes": notes,
             "learning": learning,
+            "chats": chats_migrated,
             "pending": self.pending_ops(),
         }
 
