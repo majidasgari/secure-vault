@@ -119,6 +119,7 @@ class WebAPI:
         source: str = "web",
         session_prefix: str = "web",
         native_secret_levels: frozenset[str] | None = None,
+        blocked_methods: frozenset[str] | None = None,
     ) -> None:
         """Bind the API to a :class:`~vault.api.service.Service` and its collaborators.
 
@@ -137,6 +138,7 @@ class WebAPI:
         self.source = str(source or "web")
         self.session_prefix = str(session_prefix or self.source)
         self.native_secret_levels = frozenset(native_secret_levels or ())
+        self.blocked_methods = frozenset(blocked_methods or ())
         self.i18n_dir = (
             Path(i18n_dir) if i18n_dir is not None else app_paths().i18n_dir
         )
@@ -295,6 +297,22 @@ class WebAPI:
             return _bad_request("params_must_be_object")
         if method in FORBIDDEN_METHODS:
             return _bad_request("method_not_allowed_via_call", method=method)
+        if method in self.blocked_methods:
+            self._log(
+                method,
+                outcome="deny",
+                code=PermissionDenied.code,
+                reason="remote_secret_blocked",
+            )
+            return json_response(
+                200,
+                {
+                    "ok": False,
+                    "error": PermissionDenied(
+                        "remote_secret_blocked", details={"method": method}
+                    ).to_dict(),
+                },
+            )
         if not self.session.is_locked:
             self.session.touch()
         if method in ("vault.read_file", "vault.read_secret"):

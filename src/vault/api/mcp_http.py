@@ -15,18 +15,44 @@ import base64
 import html
 import json
 import logging
+import queue
 import secrets
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from ..util import is_loopback
-from ..web.auth import LoginThrottle
+from ..config import app_paths
+from ..util import is_loopback, now_ms
+from ..web.api import Response, WebAPI, json_response
+from ..web.auth import LoginThrottle, TokenAuth
+from ..web.events import EventBus, Subscription
+from ..web.server import FONT_FILENAME, FONT_ROUTE, WEBUI_DIR, _STATIC_TYPES
 from .mcp_server import MCPServer
 from .profile_mcp import ProfileMCPServer
 from .remote_auth import SUPPORTED_SCOPES, AuthPrincipal, RemoteAuthStore
 from .service import ROLE_MCP, Service
+
+_REMOTE_WEB_BLOCKED_METHODS = frozenset(
+    {
+        "vault.read_secret",
+        "vault.request_open_secret",
+        "vault.resolve_open_secret",
+        "vault.pending_requests",
+    }
+)
+
+_REMOTE_WEB_FORBIDDEN_PATHS = frozenset(
+    {
+        "/api/session/claim",
+        "/api/session/login",
+        "/api/session/unlock",
+        "/api/session/quick-unlock",
+        "/api/session/unlock-fingerprint",
+        "/api/session/quick-unlock/enable",
+        "/api/session/quick-unlock/disable",
+    }
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -224,6 +250,271 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
         scheme = self.headers.get("X-Forwarded-Proto") or "http"
         return f"{scheme}://{host}".rstrip("/")
 
+    def _client_ip(self) -> str:
+        xff = self.headers.get("X-Forwarded-For") or ""
+        if xff:
+            return xff.split(",", 1)[0].strip() or "unknown"
+        return str(self.client_address[0]) if self.client_address else "unknown"
+
+    def _web_enabled(self) -> bool:
+        owner: RemoteMCPServer = self.server.owner  # type: ignore[attr-defined]
+        return bool(owner.auth.web_ui_config().get("enabled"))
+
+    def _send_web(self, response: Response) -> None:
+        """Send a Web UI response without wildcard CORS headers."""
+        self.send_response(response.status)
+        self.send_header("Content-Type", response.content_type)
+        self.send_header("Content-Length", str(len(response.body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in response.headers.items():
+            self.send_header(key, value)
+        self.end_headers()
+        if response.body and self.command != "HEAD":
+            self.wfile.write(response.body)
+
+    def _send_web_bytes(
+        self,
+        status: int,
+        body: bytes,
+        content_type: str,
+        *,
+        cache: str = "no-store",
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if body and self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _require_web_session(self) -> str | None:
+        owner: RemoteMCPServer = self.server.owner  # type: ignore[attr-defined]
+        token = self.headers.get("X-Vault-Token") or ""
+        if owner.auth.verify_web_session(token):
+            return token
+        owner.web_api.log_bad_token(self.path.split("?", 1)[0])
+        self._send_web(
+            json_response(
+                401,
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "UNAUTHORIZED",
+                        "message": "invalid_token",
+                        "details": {},
+                    },
+                },
+            )
+        )
+        return None
+
+    def _serve_web_static(self, name: str) -> None:
+        owner: RemoteMCPServer = self.server.owner  # type: ignore[attr-defined]
+        if name in ("", "/"):
+            name = "index.html"
+        content_type = _STATIC_TYPES.get(name)
+        if content_type is None:
+            self._send_web(
+                json_response(404, {"error": {"code": "NOT_FOUND", "message": "static_not_found"}})
+            )
+            return
+        file_path = owner.webui_dir / name
+        if not file_path.is_file():
+            self._send_web(
+                json_response(404, {"error": {"code": "NOT_FOUND", "message": "static_missing"}})
+            )
+            return
+        self._send_web_bytes(200, file_path.read_bytes(), content_type, cache="no-store")
+
+    def _read_web_json(self) -> dict[str, Any]:
+        try:
+            raw = self._read_body(limit=8 * 1024 * 1024)
+            obj = json.loads(raw.decode("utf-8")) if raw else {}
+        except (ValueError, UnicodeDecodeError):
+            return {}
+        return obj if isinstance(obj, dict) else {}
+
+    def _send_web_forbidden(self, path: str) -> None:
+        owner: RemoteMCPServer = self.server.owner  # type: ignore[attr-defined]
+        owner.web_api._log(path, outcome="deny", code="FORBIDDEN", reason="disabled_in_remote_web")
+        self._send_web(
+            json_response(
+                403,
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "FORBIDDEN",
+                        "message": "disabled_in_remote_web",
+                        "details": {},
+                    },
+                },
+            )
+        )
+
+    def _stream_web_events(self) -> None:
+        owner: RemoteMCPServer = self.server.owner  # type: ignore[attr-defined]
+        sub: Subscription = owner.web_events.subscribe()
+        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            first = json.dumps({"event": "ping", "ts": now_ms()}, ensure_ascii=False)
+            self.wfile.write(f"data: {first}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            while True:
+                try:
+                    event = sub.get(10.0)
+                except queue.Empty:
+                    event = {"event": "ping", "ts": now_ms()}
+                data = json.dumps(event, ensure_ascii=False)
+                self.wfile.write(f"data: {data}\n\n".encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            owner.web_events.unsubscribe(sub)
+
+    def _handle_web_login(self) -> None:
+        owner: RemoteMCPServer = self.server.owner  # type: ignore[attr-defined]
+        body = self._read_web_json()
+        password = str(body.get("password") or "")
+        otp = str(body.get("otp") or "")
+        ip = self._client_ip()
+        token, reason = owner.auth.authenticate_web(password, otp)
+        if not token:
+            delay = owner.throttle.register_failure(ip)
+            owner.web_api._log("web.login", outcome="deny", code="UNAUTHORIZED", reason=reason)
+            details: dict[str, Any] = {"reason": reason}
+            if delay > 0:
+                details["retry_after"] = int(delay)
+            self._send_web(
+                json_response(
+                    401,
+                    {
+                        "ok": False,
+                        "error": {
+                            "code": "UNAUTHORIZED",
+                            "message": reason,
+                            "details": details,
+                        },
+                    },
+                )
+            )
+            return
+        owner.throttle.reset(ip)
+        owner.web_api._log("web.login", outcome="allow")
+        cfg = owner.auth.web_ui_config()
+        self._send_web(
+            json_response(
+                200,
+                {
+                    "ok": True,
+                    "token": token,
+                    "expires_in": cfg["session_ttl_seconds"],
+                },
+            )
+        )
+
+    def _route_web_get(self, path: str, qs: dict[str, list[str]]) -> bool:
+        owner: RemoteMCPServer = self.server.owner  # type: ignore[attr-defined]
+        if path in ("/", "/index.html"):
+            self._serve_web_static("index.html")
+            return True
+        if path.startswith("/static/"):
+            self._serve_web_static(path[len("/static/") :])
+            return True
+        if path == "/favicon.ico":
+            icon = owner.assets_dir / "icon.svg"
+            if icon.is_file():
+                self._send_web_bytes(200, icon.read_bytes(), "image/svg+xml", cache="max-age=86400")
+            else:
+                self._send_web(json_response(404, {"error": {"code": "NOT_FOUND", "message": "no_favicon"}}))
+            return True
+        if path == "/api/i18n":
+            self._send_web(owner.web_api.i18n((qs.get("lang") or [None])[0]))
+            return True
+        if path == "/api/session/web-config":
+            cfg = owner.auth.web_ui_config()
+            self._send_web(
+                json_response(
+                    200,
+                    {
+                        "remote_web": True,
+                        "totp_required": bool(cfg["totp_enabled"]),
+                        "password_configured": bool(cfg["has_password"]),
+                        "vault_locked": bool(owner.service.session.is_locked),
+                    },
+                )
+            )
+            return True
+        if path in _REMOTE_WEB_FORBIDDEN_PATHS or path.startswith("/api/autofill/"):
+            self._send_web_forbidden(path)
+            return True
+        if not path.startswith("/api/"):
+            return False
+        if self._require_web_session() is None:
+            return True
+        if path == "/api/session":
+            self._send_web(owner.web_api.session_info())
+        elif path == "/api/events":
+            self._stream_web_events()
+        elif path == "/api/blob":
+            self._send_web(owner.web_api.blob((qs.get("path") or [None])[0]))
+        elif path == "/api/raw":
+            self._send_web(owner.web_api.raw((qs.get("path") or [None])[0]))
+        elif path == "/api/index":
+            self._send_web(owner.web_api.index())
+        elif path == "/api/search":
+            self._send_web(
+                owner.web_api.search(
+                    (qs.get("q") or [None])[0],
+                    (qs.get("tag") or [None])[0],
+                    (qs.get("limit") or [None])[0],
+                )
+            )
+        elif path == "/api/export/access-log.csv":
+            self._send_web(owner.web_api.export_csv())
+        elif path == FONT_ROUTE:
+            font = owner.assets_dir / FONT_FILENAME
+            if font.is_file():
+                self._send_web_bytes(200, font.read_bytes(), "font/ttf", cache="max-age=86400")
+            else:
+                self._send_web(json_response(404, {"error": {"code": "NOT_FOUND", "message": "font_missing"}}))
+        else:
+            self._send_web(json_response(404, {"error": {"code": "NOT_FOUND", "message": "unknown_endpoint"}}))
+        return True
+
+    def _route_web_post(self, path: str) -> bool:
+        owner: RemoteMCPServer = self.server.owner  # type: ignore[attr-defined]
+        if path == "/api/session/web-login":
+            self._handle_web_login()
+            return True
+        if path in _REMOTE_WEB_FORBIDDEN_PATHS or path.startswith("/api/autofill/"):
+            self._send_web_forbidden(path)
+            return True
+        if not path.startswith("/api/"):
+            return False
+        token = self._require_web_session()
+        if token is None:
+            return True
+        if path in ("/api/session/logout", "/api/session/lock"):
+            owner.auth.revoke_web_session(token)
+            owner.web_api._log("web.logout", outcome="allow")
+            self._send_web(json_response(200, {"ok": True, "logged_out": True}))
+            return True
+        if path == "/api/call":
+            self._send_web(owner.web_api.handle_call(self._read_web_json()))
+            return True
+        self._send_web(json_response(404, {"error": {"code": "NOT_FOUND", "message": "unknown_endpoint"}}))
+        return True
+
     # ------------------------------------------------------------------ HTTP verbs
     def do_OPTIONS(self) -> None:  # noqa: N802
         self._send_empty(204)
@@ -297,6 +588,9 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
             self._send_empty(405, extra_headers={"Allow": "POST, DELETE, OPTIONS"})
             return
 
+        if self._web_enabled() and self._route_web_get(path, urllib.parse.parse_qs(parsed.query)):
+            return
+
         self._send_json(404, {"error": "not_found"})
 
     def do_DELETE(self) -> None:  # noqa: N802
@@ -335,6 +629,8 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "not_found"})
                 return
             self._handle_mcp_post(endpoint="/mcp/profile", is_profile=True)
+            return
+        if self._web_enabled() and self._route_web_post(path):
             return
         self._send_json(404, {"error": "not_found"})
 
@@ -699,6 +995,20 @@ class RemoteMCPServer:
         self.allow_non_loopback = bool(allow_non_loopback)
         self.auth = auth_store if auth_store is not None else RemoteAuthStore()
         self.throttle = throttle if throttle is not None else LoginThrottle()
+        self.web_events = EventBus()
+        self.web_api = WebAPI(
+            service,
+            TokenAuth(token="__unused_remote__"),
+            self.web_events,
+            throttle=self.throttle,
+            source="web:remote",
+            session_prefix="rweb",
+            native_secret_levels=frozenset({"secret", "secretfile"}),
+            blocked_methods=_REMOTE_WEB_BLOCKED_METHODS,
+        )
+        self.webui_dir = WEBUI_DIR
+        self.assets_dir = app_paths().assets_dir
+        self._attach_web_activity()
         self._server: _ThreadingMCPHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._sessions: dict[str, dict[str, str]] = {}
@@ -738,6 +1048,23 @@ class RemoteMCPServer:
         with self._sessions_lock:
             self._sessions.pop(sid, None)
 
+    def _attach_web_activity(self) -> None:
+        target = self.service.session
+        previous = getattr(target, "on_activity", None)
+
+        def _relay(event: dict[str, Any]) -> None:
+            if previous is not None:
+                try:
+                    previous(event)
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                self.web_events.publish("activity", dict(event or {}))
+            except Exception:  # noqa: BLE001
+                pass
+
+        target.on_activity = _relay
+
     def status(self) -> dict[str, Any]:
         stats = self.auth.stats()
         base = self.public_url or f"http://{self.host}:{self.port}"
@@ -746,6 +1073,7 @@ class RemoteMCPServer:
             endpoints.append(f"{base}/mcp/profile")
         with self._sessions_lock:
             active_sessions = len(self._sessions)
+        web_ui = stats.get("web_ui") or {}
         return {
             "enabled": True,
             "running": self._server is not None,
@@ -755,6 +1083,7 @@ class RemoteMCPServer:
             "endpoints": endpoints,
             "enable_profile": self.enable_profile,
             "active_sessions": active_sessions,
+            "web_url": f"{base}/" if web_ui.get("enabled") else "",
             **stats,
         }
 

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import user_config_dir
+from ..core.totp import TotpSpec, base32_decode, code_for
 from ..util import atomic_write_bytes, now_ms, restrict
 
 AUTH_FILENAME = "remote_auth.json"
@@ -29,7 +30,19 @@ ACCESS_TOKEN_TTL_SECONDS = 3600
 REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 3600
 AUTH_CODE_TTL_SECONDS = 300
 CSRF_TTL_SECONDS = 600
+WEB_SESSION_TTL_SECONDS = 12 * 3600
 SUPPORTED_SCOPES = ("vault:read", "vault:write", "profile:read", "profile:write")
+
+
+def _default_web_ui() -> dict[str, Any]:
+    return {
+        "enabled": False,
+        "password_hash": None,
+        "totp_secret": None,
+        "totp_enabled": False,
+        "session_ttl_seconds": WEB_SESSION_TTL_SECONDS,
+        "session_epoch": 1,
+    }
 
 
 @dataclass(frozen=True)
@@ -118,6 +131,7 @@ class RemoteAuthStore:
     def __init__(self, path: Path | str | None = None) -> None:
         self.path = Path(path) if path is not None else remote_auth_path()
         self._lock = threading.RLock()
+        self._mtime_ns: int = 0
         self._data: dict[str, Any] = {
             "version": 1,
             "admin_password_hash": None,
@@ -125,17 +139,22 @@ class RemoteAuthStore:
             "oauth_clients": {},
             "oauth_tokens": {},
             "refresh_tokens": {},
+            "web_ui": _default_web_ui(),
         }
         self._auth_codes: dict[str, dict[str, Any]] = {}
         self._csrf_tokens: dict[str, float] = {}
+        self._web_sessions: dict[str, dict[str, Any]] = {}
+        self._last_totp_step: int | None = None
         self.reload()
 
     # ------------------------------------------------------------------ persistence
     def reload(self) -> None:
         with self._lock:
             if not self.path.exists():
+                self._mtime_ns = 0
                 return
             try:
+                stat = self.path.stat()
                 loaded = json.loads(self.path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 return
@@ -149,12 +168,30 @@ class RemoteAuthStore:
                     self._data[key] = (
                         dict(loaded[key]) if isinstance(loaded.get(key), dict) else {}
                     )
+                web_ui = _default_web_ui()
+                if isinstance(loaded.get("web_ui"), dict):
+                    web_ui.update(loaded["web_ui"])
+                self._data["web_ui"] = web_ui
+                self._mtime_ns = int(stat.st_mtime_ns)
+
+    def _reload_if_changed(self) -> None:
+        """Reload the store if another process (e.g. ``sv tui``) updated ``remote_auth.json``."""
+        try:
+            current = int(self.path.stat().st_mtime_ns) if self.path.exists() else 0
+        except OSError:
+            return
+        if current != self._mtime_ns:
+            self.reload()
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(self._data, ensure_ascii=False, indent=2).encode("utf-8")
         atomic_write_bytes(self.path, payload)
         restrict(self.path, 0o600)
+        try:
+            self._mtime_ns = int(self.path.stat().st_mtime_ns)
+        except OSError:
+            pass
 
     # ------------------------------------------------------------------ admin password
     def has_admin_password(self) -> bool:
@@ -203,6 +240,7 @@ class RemoteAuthStore:
 
     def list_tokens(self) -> list[dict[str, Any]]:
         with self._lock:
+            self._reload_if_changed()
             return [
                 {k: v for k, v in row.items() if k != "sha256"}
                 for row in self._data["tokens"]
@@ -210,6 +248,7 @@ class RemoteAuthStore:
 
     def revoke_token(self, token_id: str) -> bool:
         with self._lock:
+            self._reload_if_changed()
             for row in self._data["tokens"]:
                 if row.get("id") == token_id and not row.get("revoked"):
                     row["revoked"] = True
@@ -224,6 +263,7 @@ class RemoteAuthStore:
         digest = _sha256_hex(raw_token)
         now_s = time.time()
         with self._lock:
+            self._reload_if_changed()
             for row in self._data["tokens"]:
                 if row.get("revoked"):
                     continue
@@ -330,6 +370,7 @@ class RemoteAuthStore:
 
     def list_oauth_clients(self) -> list[dict[str, Any]]:
         with self._lock:
+            self._reload_if_changed()
             return [
                 {k: v for k, v in c.items() if k != "client_secret_hash"}
                 for c in self._data["oauth_clients"].values()
@@ -493,8 +534,207 @@ class RemoteAuthStore:
                 self._save()
             return changed
 
-    def stats(self) -> dict[str, int]:
+    # ------------------------------------------------------------------ remote web UI + TOTP
+    def _web_ui_dict(self) -> dict[str, Any]:
+        web = self._data.get("web_ui")
+        if not isinstance(web, dict):
+            web = _default_web_ui()
+            self._data["web_ui"] = web
+        return web
+
+    def web_ui_config(self) -> dict[str, Any]:
+        """Return safe public/TUI metadata for remote Web UI (never hashes or TOTP secret)."""
         with self._lock:
+            self._reload_if_changed()
+            web = self._web_ui_dict()
+            return {
+                "enabled": bool(web.get("enabled")),
+                "has_password": bool(web.get("password_hash")),
+                "totp_enabled": bool(web.get("totp_enabled") and web.get("totp_secret")),
+                "has_totp_secret": bool(web.get("totp_secret")),
+                "session_ttl_seconds": int(
+                    web.get("session_ttl_seconds") or WEB_SESSION_TTL_SECONDS
+                ),
+                "session_epoch": int(web.get("session_epoch") or 1),
+            }
+
+    def set_web_enabled(self, enabled: bool) -> dict[str, Any]:
+        with self._lock:
+            self._reload_if_changed()
+            web = self._web_ui_dict()
+            if enabled and not web.get("password_hash"):
+                raise ValueError("web_password_required")
+            web["enabled"] = bool(enabled)
+            if not enabled:
+                web["session_epoch"] = int(web.get("session_epoch") or 1) + 1
+                self._web_sessions.clear()
+            self._save()
+            return self.web_ui_config()
+
+    def set_web_password(self, password: str) -> None:
+        if not password or len(password) < 8:
+            raise ValueError("Web password must be at least 8 characters")
+        with self._lock:
+            self._reload_if_changed()
+            web = self._web_ui_dict()
+            web["password_hash"] = _hash_password(password)
+            web["session_epoch"] = int(web.get("session_epoch") or 1) + 1
+            self._web_sessions.clear()
+            self._save()
+
+    @staticmethod
+    def generate_web_totp(
+        issuer: str = "SecureVault", account: str = "web"
+    ) -> dict[str, str]:
+        """Generate a fresh Base32 TOTP secret and ``otpauth://`` URI (does not persist yet)."""
+        raw = secrets.token_bytes(20)
+        secret = base64.b32encode(raw).decode("ascii").rstrip("=")
+        display = " ".join(secret[i : i + 4] for i in range(0, len(secret), 4))
+        label = urllib.parse.quote(f"{issuer}:{account}")
+        q_issuer = urllib.parse.quote(issuer)
+        uri = (
+            f"otpauth://totp/{label}?secret={secret}&issuer={q_issuer}"
+            "&algorithm=SHA1&digits=6&period=30"
+        )
+        return {"secret": secret, "secret_display": display, "uri": uri}
+
+    def verify_totp_code(
+        self,
+        secret: str,
+        code: str,
+        *,
+        at: float | None = None,
+        check_replay: bool = False,
+    ) -> bool:
+        clean_code = "".join(ch for ch in str(code or "") if ch.isdigit())
+        if len(clean_code) != 6:
+            return False
+        try:
+            base32_decode(secret)
+        except ValueError:
+            return False
+        spec = TotpSpec(secret=secret)
+        now = time.time() if at is None else float(at)
+        matched_step: int | None = None
+        for offset in (-1, 0, 1):
+            ts = now + offset * spec.period
+            step = int(ts // spec.period)
+            try:
+                expected, _ = code_for(spec, at=ts)
+            except ValueError:
+                return False
+            if hmac.compare_digest(clean_code, expected):
+                matched_step = step
+                break
+        if matched_step is None:
+            return False
+        if check_replay:
+            with self._lock:
+                if self._last_totp_step is not None and matched_step <= self._last_totp_step:
+                    return False
+                self._last_totp_step = matched_step
+        return True
+
+    def enable_web_totp(
+        self, secret: str, verify_code: str, *, at: float | None = None
+    ) -> dict[str, Any]:
+        clean_secret = str(secret or "").replace(" ", "").replace("-", "").upper().rstrip("=")
+        base32_decode(clean_secret)
+        if not self.verify_totp_code(clean_secret, verify_code, at=at, check_replay=False):
+            raise ValueError("invalid_totp_code")
+        with self._lock:
+            self._reload_if_changed()
+            web = self._web_ui_dict()
+            web["totp_secret"] = clean_secret
+            web["totp_enabled"] = True
+            web["session_epoch"] = int(web.get("session_epoch") or 1) + 1
+            self._web_sessions.clear()
+            self._save()
+            return self.web_ui_config()
+
+    def disable_web_totp(self) -> dict[str, Any]:
+        with self._lock:
+            self._reload_if_changed()
+            web = self._web_ui_dict()
+            web["totp_secret"] = None
+            web["totp_enabled"] = False
+            web["session_epoch"] = int(web.get("session_epoch") or 1) + 1
+            self._web_sessions.clear()
+            self._save()
+            return self.web_ui_config()
+
+    def authenticate_web(
+        self, password: str, otp: str = "", *, at: float | None = None
+    ) -> tuple[str | None, str]:
+        """Verify Web password (+ TOTP when enabled) and mint a RAM-only session token."""
+        with self._lock:
+            self._reload_if_changed()
+            web = self._web_ui_dict()
+            if not web.get("enabled"):
+                return None, "disabled"
+            pw_hash = str(web.get("password_hash") or "")
+            if not pw_hash:
+                return None, "not_configured"
+            totp_enabled = bool(web.get("totp_enabled") and web.get("totp_secret"))
+            totp_secret = str(web.get("totp_secret") or "")
+            ttl = int(web.get("session_ttl_seconds") or WEB_SESSION_TTL_SECONDS)
+            epoch = int(web.get("session_epoch") or 1)
+        if not _verify_password(password, pw_hash):
+            return None, "bad_password"
+        if totp_enabled:
+            if not str(otp or "").strip():
+                return None, "otp_required"
+            if not self.verify_totp_code(totp_secret, otp, at=at, check_replay=True):
+                return None, "bad_otp"
+        token = "svw_" + secrets.token_urlsafe(32)
+        now_s = time.time()
+        with self._lock:
+            self._web_sessions = {
+                k: v for k, v in self._web_sessions.items() if float(v["expires_at"]) > now_s
+            }
+            self._web_sessions[_sha256_hex(token)] = {
+                "expires_at": now_s + ttl,
+                "epoch": epoch,
+                "created_at": now_ms(),
+            }
+        return token, ""
+
+    def verify_web_session(self, raw_token: str) -> bool:
+        if not isinstance(raw_token, str) or not raw_token:
+            return False
+        digest = _sha256_hex(raw_token)
+        now_s = time.time()
+        with self._lock:
+            self._reload_if_changed()
+            web = self._web_ui_dict()
+            if not web.get("enabled"):
+                return False
+            entry = self._web_sessions.get(digest)
+            if not isinstance(entry, dict):
+                return False
+            if float(entry.get("expires_at") or 0) <= now_s:
+                self._web_sessions.pop(digest, None)
+                return False
+            return int(entry.get("epoch") or 0) == int(web.get("session_epoch") or 1)
+
+    def revoke_web_session(self, raw_token: str) -> bool:
+        if not isinstance(raw_token, str) or not raw_token:
+            return False
+        with self._lock:
+            return self._web_sessions.pop(_sha256_hex(raw_token), None) is not None
+
+    def revoke_all_web_sessions(self) -> dict[str, Any]:
+        with self._lock:
+            self._reload_if_changed()
+            web = self._web_ui_dict()
+            web["session_epoch"] = int(web.get("session_epoch") or 1) + 1
+            self._web_sessions.clear()
+            self._save()
+            return self.web_ui_config()
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            self._reload_if_changed()
             active_tokens = sum(1 for t in self._data["tokens"] if not t.get("revoked"))
             active_clients = sum(
                 1 for c in self._data["oauth_clients"].values() if not c.get("revoked")
@@ -503,6 +743,7 @@ class RemoteAuthStore:
                 "token_count": active_tokens,
                 "oauth_client_count": active_clients,
                 "has_admin_password": int(bool(self._data.get("admin_password_hash"))),
+                "web_ui": self.web_ui_config(),
             }
 
 

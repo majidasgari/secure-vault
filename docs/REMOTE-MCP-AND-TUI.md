@@ -102,3 +102,20 @@ sv tui
 3. **Keep Remote MCP bound to `127.0.0.1`** behind Caddy or Cloudflare Tunnel (HTTPS required).
 4. **Enable S3 Bucket Versioning** so you always have an immutable rollback history.
 5. **Desktop-only tools are disabled remotely**: `request_open_secret`, `secret_request_status`, and `show_learning_card` are hidden from `tools/list` and rejected on `tools/call`. `secret` and `secretfile` content remains blocked in the vault core.
+
+---
+
+## 7. Remote Web UI (same HTTPS URL, TOTP 2FA, no new daemon flags)
+
+The hardened Web UI is built straight into the existing `RemoteMCPServer` listener (e.g. `https://vault.maxv.ir/`). It is **disabled by default** and needs **zero** new `sv daemon` flags or reverse-proxy changes — changes take effect live without restarting the daemon.
+
+1. Open `sv tui` → **Web UI** tab (or use `sv web ...`):
+   - **Set Web Password** (`sv web set-password`, min 8 chars — separate from your vault master password and OAuth password).
+   - **Setup 2FA (TOTP)** (`sv web totp-setup` — scan/enter the Base32 key in Google Authenticator or Aegis and confirm with a 6-digit code).
+   - **Enable Web UI** (`sv web enable`).
+2. Visit `https://vault.maxv.ir/` and sign in with the Web password + 6-digit TOTP code.
+3. Security rules enforced on the remote Web UI:
+   - `/api/session/claim`, `/api/session/login`, `/api/session/unlock`, quick-unlock, and `/api/autofill/*` return `403 FORBIDDEN`.
+   - `secret` and `secretfile` content is **completely blocked** (`native_only` / `remote_secret_blocked` / `403` on `/api/raw` and `/api/blob`).
+   - Clicking **Lock** / signing out in the browser only revokes that browser session (`POST /api/session/logout`) and never locks the daemon for MCP.
+   - Disabling Web UI or rotating the password/2FA immediately invalidates all active Web sessions.

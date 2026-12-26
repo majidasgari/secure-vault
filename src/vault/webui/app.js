@@ -105,7 +105,8 @@
     //: card currently on screen. Kept here so the note's own button can name the state.
     learning: { due: [], upcoming: [], count: 0 },
     learnCard: null,
-    learnBodyPath: null
+    learnBodyPath: null,
+    remoteWeb: null
   };
 
   //: The visual (Milkdown/Crepe) editor: its vendored module is ~4 MB, so it is imported the first
@@ -658,6 +659,41 @@
     }
   }
 
+  function loadRemoteWebConfig() {
+    return request("GET", "/api/session/web-config")
+      .then(function (r) {
+        if (r.ok && r.data && r.data.remote_web === true) {
+          state.remoteWeb = r.data;
+          return r.data;
+        }
+        state.remoteWeb = null;
+        return null;
+      })
+      .catch(function () {
+        state.remoteWeb = null;
+        return null;
+      });
+  }
+
+  function applyRemoteLoginUi() {
+    if (!state.remoteWeb) { return; }
+    var tokenBlock = $("#token-block");
+    if (tokenBlock) { tokenBlock.hidden = true; }
+    var tokenToggle = $("#token-toggle");
+    if (tokenToggle) { tokenToggle.hidden = true; }
+    var claimHint = $("#claim-hint");
+    if (claimHint) { claimHint.hidden = true; }
+    var fpBlock = $("#fingerprint-block");
+    if (fpBlock) { fpBlock.hidden = true; }
+    var otpBlock = $("#otp-block");
+    if (otpBlock) { otpBlock.hidden = !state.remoteWeb.totp_required; }
+    var subtitle = $("#login-subtitle");
+    if (subtitle) {
+      subtitle.setAttribute("data-i18n", "web.remote_subtitle");
+      subtitle.textContent = t("web.remote_subtitle");
+    }
+  }
+
   function claimToken() {
     // Ask the desktop app on this machine for the access token (loopback only, and the custom
     // header makes the reply unreadable for a random web page).
@@ -704,7 +740,7 @@
       password.addEventListener("keyup", syncCaps);
       window.addEventListener("blur", function () { caps.hidden = true; });
     }
-    [password, $("#token-input")].forEach(function (input) {
+    [password, $("#token-input"), $("#otp-input")].forEach(function (input) {
       if (!input) { return; }
       input.addEventListener("input", function () {
         if (error && !error.hidden) {
@@ -718,6 +754,48 @@
   function handleLogin(event) {
     event.preventDefault();
     if (loginBusy) { return; }
+    if (state.remoteWeb) {
+      var remotePassword = $("#password-input").value;
+      var otpInput = $("#otp-input");
+      var otpCode = (otpInput && state.remoteWeb.totp_required) ? otpInput.value.trim() : "";
+      $("#login-error").hidden = true;
+      $("#login-lockout").hidden = true;
+      if (!remotePassword) {
+        setLoginError(t("unlock.password_required"));
+        try { $("#password-input").focus(); } catch (e) { /* ignore */ }
+        return;
+      }
+      if (state.remoteWeb.totp_required && !otpCode) {
+        setLoginError(t("web.otp_required"));
+        if (otpInput) { try { otpInput.focus(); } catch (e) { /* ignore */ } }
+        return;
+      }
+      setLoginBusy(true);
+      request("POST", "/api/session/web-login", { body: { password: remotePassword, otp: otpCode } })
+        .then(function (r) {
+          if (r.ok && r.data && r.data.ok === true && r.data.token) {
+            state.token = r.data.token;
+            try { sessionStorage.setItem(TOKEN_KEY, state.token); } catch (e) { /* ignore */ }
+            $("#password-input").value = "";
+            if (otpInput) { otpInput.value = ""; }
+            return afterToken();
+          }
+          var err = (r.data && r.data.error) || {};
+          var reason = err.details && err.details.reason;
+          var msg = t("error.UNAUTHORIZED");
+          if (reason === "bad_password") { msg = t("unlock.wrong_password"); }
+          else if (reason === "bad_otp") { msg = t("web.bad_otp"); }
+          else if (reason === "otp_required") { msg = t("web.otp_required"); }
+          else if (reason === "not_configured") { msg = t("web.remote_not_configured"); }
+          setLoginError(msg);
+          var wait = err.details && err.details.retry_after;
+          if (wait) { showLockout(wait); }
+          return null;
+        })
+        .catch(function () { setLoginError(t("error.ERROR")); })
+        .then(function () { setLoginBusy(false); });
+      return;
+    }
     var tokenBlock = $("#token-block");
     var needsToken = Boolean(tokenBlock && !tokenBlock.hidden);
     var token = needsToken ? $("#token-input").value.trim() : "";
@@ -1219,6 +1297,21 @@
     if (name === "conflicts") { openConflicts(); return; }
     //: «بازخوانی» reloads the index and whatever the window currently shows.
     if (name === "reindex") { webRefresh(); return; }
+    if (state.remoteWeb && name === "lock") {
+      request("POST", "/api/session/logout", {}).catch(function () { return null; }).then(function () {
+        state.token = "";
+        try { sessionStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ }
+        handleLockEvent();
+        applyRemoteLoginUi();
+      });
+      return;
+    }
+    if (state.remoteWeb && name === "sync") {
+      call("vault.sync_journal_start", {}).then(function () {
+        showToast(t("notification.sync_started"), "ok");
+      }).catch(function () { return null; });
+      return;
+    }
     if (!window.__VAULT_SHELL__ || !window.vaultShell) {
       showToast(t("web.native_only"), "warn");
       return;
@@ -7392,22 +7485,41 @@
       .then(applyI18n)
       .catch(function () { applyI18n(); });
     ready.then(function () {
-      if (state.token) {
-        setTokenVisibility(true);
-        return afterToken();
-      }
-      // No token yet: ask the local desktop app for one before showing the manual form.
-      return claimToken().then(function (claimed) {
-        if (!claimed) { setTokenVisibility(false); showLogin(""); return; }
-        setTokenVisibility(true);
-        return afterToken();
+      return loadRemoteWebConfig().then(function (remoteCfg) {
+        if (remoteCfg) {
+          applyRemoteLoginUi();
+          if (state.token) { return afterToken(); }
+          showLogin(remoteCfg.vault_locked ? t("web.remote_vault_locked") : "");
+          applyRemoteLoginUi();
+          return null;
+        }
+        if (state.token) {
+          setTokenVisibility(true);
+          return afterToken();
+        }
+        // No token yet: ask the local desktop app for one before showing the manual form.
+        return claimToken().then(function (claimed) {
+          if (!claimed) { setTokenVisibility(false); showLogin(""); return; }
+          setTokenVisibility(true);
+          return afterToken();
+        });
       });
     });
   }
 
   function afterToken() {
     return request("GET", "/api/session").then(function (r) {
-      if (r.status !== 200) { showLogin(t("web.bad_token")); return; }
+      if (r.status !== 200) {
+        if (state.remoteWeb) {
+          state.token = "";
+          try { sessionStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ }
+          showLogin(state.remoteWeb.vault_locked ? t("web.remote_vault_locked") : "");
+          applyRemoteLoginUi();
+          return;
+        }
+        showLogin(t("web.bad_token"));
+        return;
+      }
       var session = r.data || {};
       if (session.locked === true) {
         // The token is good but the vault itself is locked: ask for the password only.

@@ -984,5 +984,13 @@
   "relations.remove": "حذف رابطه",
   "relations.label_required": "اول عنوان رابطه را بنویس.",
   "relations.no_match": "یادداشتی پیدا نشد.",
-  "relations.saved": "رابطه‌ها ذخیره شد."
+  "relations.saved": "رابطه‌ها ذخیره شد.",
+  "web.otp_code": "کد دو مرحله‌ای (TOTP)",
+  "web.otp_placeholder": "کد ۶ رقمی Authenticator",
+  "web.otp_required": "کد ۶ رقمی دو مرحله‌ای را وارد کن.",
+  "web.bad_otp": "کد دو مرحله‌ای نادرست یا منقضی است.",
+  "web.remote_subtitle": "ورود امن به رابط وب سرور",
+  "web.remote_not_configured": "رمز وب روی سرور تنظیم نشده است (از sv tui تنظیم کن).",
+  "web.remote_vault_locked": "والت روی سرور قفل است — از طریق SSH با sv unlock بازش کن.",
+  "web.remote_secret_blocked": "محتوای فایل‌های محرمانه و رمز در رابط وب ریموت مسدود است."
 }

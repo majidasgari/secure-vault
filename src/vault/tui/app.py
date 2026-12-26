@@ -114,6 +114,41 @@ class TokenRevealModal(ModalScreen[None]):
         self.dismiss(None)
 
 
+class TotpSetupModal(ModalScreen[bool]):
+    """Display a new TOTP secret & otpauth URI and verify a 6-digit code before enabling."""
+
+    def __init__(self, auth_store: RemoteAuthStore) -> None:
+        super().__init__()
+        self._auth = auth_store
+        self._generated = auth_store.generate_web_totp()
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-box"):
+            yield Label("Setup Web UI 2FA (TOTP)", classes="section-title")
+            yield Label("1. Add this Base32 key (or URI) to Google Authenticator / Aegis:")
+            yield Input(value=self._generated["secret_display"], id="totp-secret")
+            yield Input(value=self._generated["uri"], id="totp-uri")
+            yield Label("2. Enter the 6-digit code from your app to confirm:")
+            yield Input(placeholder="6-digit code", id="totp-code")
+            with Horizontal(classes="action-row"):
+                yield Button("Verify & Enable", variant="primary", id="totp-verify")
+                yield Button("Cancel", id="cancel")
+
+    def on_mount(self) -> None:
+        self.query_one("#totp-code", Input).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "totp-verify":
+            code = self.query_one("#totp-code", Input).value.strip()
+            try:
+                self._auth.enable_web_totp(self._generated["secret"], code)
+                self.dismiss(True)
+            except ValueError as exc:
+                self.notify(f"Invalid code: {exc}", severity="error")
+        else:
+            self.dismiss(False)
+
+
 class VaultTUIApp(App[None]):
     """Secure Vault headless management TUI."""
 
@@ -183,6 +218,17 @@ class VaultTUIApp(App[None]):
                 yield DataTable(id="tbl-oauth")
                 with Horizontal(classes="action-row"):
                     yield Button("Revoke OAuth Client", variant="error", id="oauth-revoke")
+
+            with TabPane("Web UI", id="tab-web"):
+                with VerticalScroll():
+                    yield Static("Web UI: loading…", id="web-status-card", classes="card")
+                    with Horizontal(classes="action-row"):
+                        yield Button("Enable Web UI", variant="primary", id="web-toggle")
+                        yield Button("Set Web Password", id="web-set-pw")
+                        yield Button("Setup 2FA (TOTP)", id="web-totp-setup")
+                    with Horizontal(classes="action-row"):
+                        yield Button("Disable 2FA", variant="warning", id="web-totp-disable")
+                        yield Button("Revoke Web Sessions", variant="error", id="web-revoke-sessions")
 
             with TabPane("Access Log", id="tab-log"):
                 with Horizontal(classes="action-row"):
@@ -287,11 +333,17 @@ class VaultTUIApp(App[None]):
 
         if remote.get("running"):
             endpoints = "\n".join(remote.get("endpoints") or [])
+            web_cfg = remote.get("web_ui") or {}
+            web_line = (
+                f"Web UI: {'ENABLED' if web_cfg.get('enabled') else 'DISABLED'} "
+                f"(2FA: {'ON' if web_cfg.get('totp_enabled') else 'OFF'})"
+            )
             self.query_one("#dash-remote", Static).update(
                 f"Remote MCP: RUNNING\n{endpoints}\n"
                 f"Tokens: {remote.get('token_count', 0)}  |  "
                 f"OAuth Clients: {remote.get('oauth_client_count', 0)}  |  "
-                f"OAuth Password: {'SET' if remote.get('has_admin_password') else 'UNSET'}"
+                f"OAuth Password: {'SET' if remote.get('has_admin_password') else 'UNSET'}\n"
+                f"{web_line}"
             )
             self.query_one("#remote-snippet", Static).update(
                 f"OAuth 2.1 URL (ChatGPT / Gemini): {endpoints}\n"
@@ -350,6 +402,22 @@ class VaultTUIApp(App[None]):
                 "yes" if c.get("revoked") else "no",
                 key=str(c.get("client_id", "")),
             )
+        wcfg = self._auth.web_ui_config()
+        web_card = self.query_one("#web-status-card", Static)
+        web_card.update(
+            f"Status: {'ENABLED' if wcfg.get('enabled') else 'DISABLED'}\n"
+            f"Web Password: {'SET' if wcfg.get('has_password') else 'UNSET'}\n"
+            f"2FA (TOTP): {'ENABLED' if wcfg.get('totp_enabled') else 'DISABLED'}\n"
+            f"Session TTL: {int(wcfg.get('session_ttl_seconds') or 0) // 3600}h  |  "
+            f"Secrets: BLOCKED (normal notes only)"
+        )
+        toggle_btn = self.query_one("#web-toggle", Button)
+        if wcfg.get("enabled"):
+            toggle_btn.label = "Disable Web UI"
+            toggle_btn.variant = "error"
+        else:
+            toggle_btn.label = "Enable Web UI"
+            toggle_btn.variant = "primary"
 
     def _refresh_log_table(self) -> None:
         params: dict[str, Any] = {"limit": 60}
@@ -516,6 +584,47 @@ class VaultTUIApp(App[None]):
                 PasswordModal("Set OAuth Admin Password", "New password (min 6 chars):"),
                 _set_pw,
             )
+        elif bid == "web-toggle":
+            cfg = self._auth.web_ui_config()
+            try:
+                updated = self._auth.set_web_enabled(not cfg.get("enabled"))
+                self.notify(
+                    "Web UI enabled" if updated.get("enabled") else "Web UI disabled",
+                    severity="information",
+                )
+                self._refresh_auth_tables()
+            except ValueError:
+                self.notify("Set a Web password first (min 8 chars)", severity="warning")
+        elif bid == "web-set-pw":
+            def _set_web_pw(pw: str | None) -> None:
+                if not pw:
+                    return
+                try:
+                    self._auth.set_web_password(pw)
+                    self.notify("Web UI password updated (existing sessions revoked)", severity="information")
+                    self._refresh_auth_tables()
+                except ValueError as exc:
+                    self.notify(str(exc), severity="error")
+
+            self.push_screen(
+                PasswordModal("Set Web UI Password", "New password (min 8 chars):"),
+                _set_web_pw,
+            )
+        elif bid == "web-totp-setup":
+            def _after_totp(ok: bool | None) -> None:
+                if ok:
+                    self.notify("Web UI 2FA (TOTP) enabled", severity="information")
+                    self._refresh_auth_tables()
+
+            self.push_screen(TotpSetupModal(self._auth), _after_totp)
+        elif bid == "web-totp-disable":
+            self._auth.disable_web_totp()
+            self.notify("Web UI 2FA disabled", severity="information")
+            self._refresh_auth_tables()
+        elif bid == "web-revoke-sessions":
+            self._auth.revoke_all_web_sessions()
+            self.notify("All Web UI sessions revoked", severity="information")
+            self._refresh_auth_tables()
         elif bid == "log-all":
             self._log_filter, self._log_outcome = None, None
             self._refresh_log_table()

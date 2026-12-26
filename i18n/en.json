@@ -984,5 +984,13 @@
   "relations.remove": "Remove relation",
   "relations.label_required": "Write the relation's label first.",
   "relations.no_match": "No note found.",
-  "relations.saved": "Relations saved."
+  "relations.saved": "Relations saved.",
+  "web.otp_code": "Two-factor code (TOTP)",
+  "web.otp_placeholder": "6-digit Authenticator code",
+  "web.otp_required": "Enter your 6-digit two-factor code.",
+  "web.bad_otp": "Invalid or expired two-factor code.",
+  "web.remote_subtitle": "Secure sign-in to remote Web UI",
+  "web.remote_not_configured": "Web password is not configured on the server (set it in sv tui).",
+  "web.remote_vault_locked": "Vault is locked on the server — unlock it over SSH with sv unlock.",
+  "web.remote_secret_blocked": "Secret and password file content is blocked in the remote Web UI."
 }

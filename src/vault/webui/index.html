@@ -106,6 +106,15 @@
           </div>
           <p id="caps-hint" class="login-caps" data-i18n="unlock.caps_lock" hidden></p>
         </div>
+
+        <div id="otp-block" class="login-field" hidden>
+          <label for="otp-input" data-i18n="web.otp_code"></label>
+          <div class="login-input">
+            <input id="otp-input" name="otp" type="text" inputmode="numeric"
+                   autocomplete="one-time-code" maxlength="8"
+                   data-i18n-placeholder="web.otp_placeholder">
+          </div>
+        </div>
       </div>
 
       <p id="login-error" class="login-error" role="alert" hidden></p>

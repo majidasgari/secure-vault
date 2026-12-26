@@ -323,6 +323,69 @@ def _cmd_oauth(args: argparse.Namespace) -> int:
     return 2
 
 
+def _cmd_web(args: argparse.Namespace) -> int:
+    store = RemoteAuthStore()
+    action = args.action
+    if action == "status":
+        cfg = store.web_ui_config()
+        if args.json:
+            _print_json(cfg)
+        else:
+            print(f"Web UI:   {'ENABLED' if cfg.get('enabled') else 'DISABLED'}")
+            print(f"Password: {'set' if cfg.get('has_password') else 'UNSET'}")
+            print(f"2FA TOTP: {'ENABLED' if cfg.get('totp_enabled') else 'DISABLED'}")
+            print(f"TTL:      {int(cfg.get('session_ttl_seconds') or 0) // 3600}h")
+            print("Secrets:  BLOCKED (normal notes only)")
+        return 0
+    if action == "enable":
+        try:
+            _print_json(store.set_web_enabled(True))
+        except ValueError as exc:
+            print(f"ERROR: {exc} — run `sv web set-password` first.", file=sys.stderr)
+            return 1
+        return 0
+    if action == "disable":
+        _print_json(store.set_web_enabled(False))
+        return 0
+    if action == "set-password":
+        pw = os.environ.get("SV_WEB_PASSWORD")
+        if pw is None:
+            pw = getpass.getpass("New Web UI password (min 8 chars): ")
+            confirm = getpass.getpass("Confirm password: ")
+            if pw != confirm:
+                print("Passwords do not match.", file=sys.stderr)
+                return 1
+        try:
+            store.set_web_password(pw)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print("Web UI password updated (existing sessions revoked).")
+        return 0
+    if action == "totp-setup":
+        gen = store.generate_web_totp()
+        print("Add this key to Google Authenticator / Aegis:\n")
+        print(f"  Key: {gen['secret_display']}")
+        print(f"  URI: {gen['uri']}\n")
+        code = input("Enter 6-digit verification code: ").strip()
+        try:
+            store.enable_web_totp(gen["secret"], code)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        print("Web UI 2FA (TOTP) enabled.")
+        return 0
+    if action == "totp-disable":
+        store.disable_web_totp()
+        print("Web UI 2FA (TOTP) disabled.")
+        return 0
+    if action == "revoke-sessions":
+        store.revoke_all_web_sessions()
+        print("All Web UI sessions revoked.")
+        return 0
+    return 2
+
+
 def _cmd_tui(args: argparse.Namespace) -> int:
     try:
         from .tui.app import run_tui  # noqa: PLC0415
@@ -416,6 +479,20 @@ def _build_parser() -> argparse.ArgumentParser:
     p_oa_rv = oa_sub.add_parser("revoke", help="Revoke an OAuth client and its tokens")
     p_oa_rv.add_argument("client_id")
     p_oa_rv.set_defaults(func=_cmd_oauth)
+
+    p_web = sub.add_parser("web", help="Configure remote Web UI (enable/disable, password, 2FA)")
+    web_sub = p_web.add_subparsers(dest="action", required=True)
+    p_web_st = web_sub.add_parser("status", help="Show remote Web UI status")
+    p_web_st.add_argument("--json", action="store_true")
+    p_web_st.set_defaults(func=_cmd_web)
+    web_sub.add_parser("enable", help="Enable remote Web UI live").set_defaults(func=_cmd_web)
+    web_sub.add_parser("disable", help="Disable remote Web UI live").set_defaults(func=_cmd_web)
+    web_sub.add_parser("set-password", help="Set/rotate Web UI password").set_defaults(func=_cmd_web)
+    web_sub.add_parser("totp-setup", help="Setup TOTP 2FA for Web UI").set_defaults(func=_cmd_web)
+    web_sub.add_parser("totp-disable", help="Disable TOTP 2FA for Web UI").set_defaults(func=_cmd_web)
+    web_sub.add_parser("revoke-sessions", help="Revoke all active Web UI sessions").set_defaults(
+        func=_cmd_web
+    )
 
     p_tui = sub.add_parser("tui", help="Launch the Textual terminal UI")
     p_tui.set_defaults(func=_cmd_tui)
