@@ -1,0 +1,75 @@
+Screen {
+  background: $surface;
+}
+
+.section-title {
+  text-style: bold;
+  color: $accent;
+  margin: 1 0 0 0;
+}
+
+.card {
+  border: round $primary-muted;
+  padding: 1 2;
+  margin: 0 0 1 0;
+}
+
+.status-locked {
+  color: $error;
+  text-style: bold;
+}
+
+.status-unlocked {
+  color: $success;
+  text-style: bold;
+}
+
+.action-row {
+  height: auto;
+  margin: 1 0;
+}
+
+.action-row Button {
+  margin-right: 1;
+}
+
+DataTable {
+  height: 1fr;
+  min-height: 8;
+}
+
+ModalScreen {
+  align: center middle;
+}
+
+.modal-box {
+  width: 64;
+  max-width: 90%;
+  height: auto;
+  border: thick $accent;
+  background: $surface;
+  padding: 1 2;
+}
+
+.modal-box Input {
+  margin: 0 0 1 0;
+}
+
+.form-row {
+  height: auto;
+  margin: 0 0 1 0;
+}
+
+.form-row Label {
+  width: 20;
+  content-align: left middle;
+}
+
+.form-row Input {
+  width: 1fr;
+}
+
+#banner {
+  color: $warning;
+  margin: 0 1;
+}

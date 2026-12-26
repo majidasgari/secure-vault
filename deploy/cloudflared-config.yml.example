@@ -1,0 +1,7 @@
+tunnel: <YOUR-TUNNEL-ID>
+credentials-file: /etc/cloudflared/<YOUR-TUNNEL-ID>.json
+
+ingress:
+  - hostname: vault.example.com
+    service: http://127.0.0.1:8765
+  - service: http_status:404

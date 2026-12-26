@@ -1045,8 +1045,12 @@ class Index:
         clauses: list[str] = []
         params: list[Any] = []
         if source is not None:
-            clauses.append("source=?")
-            params.append(source)
+            if source == "mcp":
+                clauses.append("(source=? OR source LIKE ?)")
+                params.extend(["mcp", "mcp:%"])
+            else:
+                clauses.append("source=?")
+                params.append(source)
         if outcome is not None:
             clauses.append("outcome=?")
             params.append(outcome)

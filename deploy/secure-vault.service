@@ -1,0 +1,40 @@
+[Unit]
+Description=Secure Vault Headless Daemon (Auto-Sync + Remote MCP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vault
+Group=vault
+# Place runtime dir (including tmpfs decrypted store.*.dec and admin.token) on tmpfs
+RuntimeDirectory=secure-vault
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run
+Environment=XDG_CONFIG_HOME=/var/lib/secure-vault/config
+Environment=XDG_DATA_HOME=/var/lib/secure-vault/data
+Environment=XDG_STATE_HOME=/var/lib/secure-vault/state
+
+# Never pass --unlock-file on a persistent internet-facing server; unlock via SSH: `sv unlock`
+ExecStart=/opt/secure-vault/.venv/bin/sv daemon \
+  --home /var/lib/secure-vault/vault \
+  --remote-mcp \
+  --remote-host 127.0.0.1 \
+  --remote-port 8765 \
+  --public-url https://vault.example.com \
+  --sync-interval 45 \
+  --sync-debounce 3
+
+Restart=on-failure
+RestartSec=5
+
+# Hardening
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/secure-vault /run/secure-vault
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

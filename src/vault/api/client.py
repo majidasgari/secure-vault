@@ -18,7 +18,7 @@ from typing import Any
 from .. import errors
 from ..config import runtime_dir
 from ..errors import VaultError, VaultNotRunning
-from .socket_server import SOCKET_FILENAME, TOKENS_FILENAME
+from .socket_server import ADMIN_TOKEN_FILENAME, SOCKET_FILENAME, TOKENS_FILENAME
 from .transport import Endpoint, resolve_endpoint
 
 _DEFAULT_TIMEOUT = 30.0
@@ -67,13 +67,17 @@ class VaultClient:
 
     @classmethod
     def from_runtime(cls, *, role: str = "mcp") -> "VaultClient":
-        """Build a client by reading the token from ``runtime_dir()/tokens.json``.
+        """Build a client by reading the token from ``runtime_dir()``.
+
+        ``role="mcp"`` reads ``tokens.json`` (key ``mcp``); ``role="ui"`` reads
+        ``admin.token`` (key ``ui``), written only by the headless daemon.
 
         Raises:
             VaultNotRunning: when the daemon has not written its runtime files.
         """
         runtime = runtime_dir()
-        token_file = runtime / TOKENS_FILENAME
+        filename = ADMIN_TOKEN_FILENAME if role == "ui" else TOKENS_FILENAME
+        token_file = runtime / filename
         try:
             data = json.loads(token_file.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
@@ -185,14 +189,15 @@ class RefreshingClient(VaultClient):
     denied row is ever written to the access log.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, role: str = "mcp") -> None:
         """Start without credentials; they are read from the runtime dir on first use."""
         super().__init__(socket_path=None, token=None)
+        self._role = role
         self._resolved = False
 
     def _resolve(self) -> None:
         """Copy endpoint and token out of ``runtime_dir()`` (raises VaultNotRunning)."""
-        fresh = VaultClient.from_runtime(role="mcp")
+        fresh = VaultClient.from_runtime(role=self._role)
         self.socket_path = fresh.socket_path
         self.endpoint = fresh.endpoint
         self.token = fresh.token

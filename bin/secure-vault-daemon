@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+#
+# secure-vault-daemon — Headless Secure Vault daemon (socket + auto-sync + optional Remote MCP).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PY="$ROOT/.venv/bin/python"
+
+if [ ! -x "$PY" ]; then
+  echo "secure-vault-daemon: no virtualenv at $ROOT/.venv" >&2
+  echo "secure-vault-daemon: run $ROOT/tools/bootstrap.sh first" >&2
+  exit 1
+fi
+
+export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+exec "$PY" -m vault.daemon "$@"

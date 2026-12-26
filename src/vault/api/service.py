@@ -58,7 +58,34 @@ QUIET_METHODS = frozenset(
         "vault.i18n",
         "vault.emoji_palette",
         "vault.sync_status",
+        "vault.remote_status",
         "vault.browser_status",
+    }
+)
+
+#: Write methods that mark the vault dirty for the background auto-sync scheduler.
+_MUTATING_METHODS = frozenset(
+    {
+        "vault.write_file",
+        "vault.write_lines",
+        "vault.mkdir",
+        "vault.file_ops",
+        "vault.set_sensitivity",
+        "vault.set_tags",
+        "vault.set_emoji",
+        "vault.set_icon",
+        "vault.set_folder_note",
+        "vault.set_file_note",
+        "vault.set_relations",
+        "vault.learning_start",
+        "vault.learning_seen",
+        "vault.learning_reset",
+        "vault.learning_stop",
+        "vault.learning_excerpt_add",
+        "vault.learning_excerpt_seen",
+        "vault.learning_excerpt_reset",
+        "vault.learning_excerpt_stop",
+        "vault.resolve_conflict",
     }
 )
 
@@ -197,12 +224,24 @@ class Service:
         #: The browser-autofill bridge, attached by the transport that serves it (the web
         #: server). ``None`` leaves the three ``vault.browser_*`` methods unavailable.
         self.browser: Any | None = None
+        #: Optional background auto-sync scheduler (headless daemon).
+        self.auto_sync: Any | None = None
+        #: Optional remote MCP HTTP server (headless daemon).
+        self.remote_mcp: Any | None = None
         if on_secret_request is not None:
             session.on_secret_request = on_secret_request
 
     def attach_browser(self, bridge: Any) -> None:
         """Attach the browser-autofill bridge that serves the ``browser`` role."""
         self.browser = bridge
+
+    def attach_auto_sync(self, scheduler: Any) -> None:
+        """Attach the background auto-sync scheduler notified after writes."""
+        self.auto_sync = scheduler
+
+    def attach_remote_mcp(self, server: Any) -> None:
+        """Attach the remote MCP HTTP server for status reporting."""
+        self.remote_mcp = server
 
     def _require_browser(self) -> Any:
         """Return the attached browser bridge or raise when none is attached."""
@@ -248,6 +287,7 @@ class Service:
                 self._log(
                     role=role, tool=method, target=target, outcome="deny",
                     code=PermissionDenied.code, session_id=session_id,
+                    source=source,
                 )
                 raise PermissionDenied(
                     "method_not_allowed", details={"method": method, "role": role}
@@ -261,19 +301,19 @@ class Service:
             except PermissionDenied as exc:
                 self._log(
                     role=role, tool=method, target=target, outcome="deny",
-                    code=exc.code, session_id=session_id,
+                    code=exc.code, session_id=session_id, source=source,
                 )
                 raise
             except (DowngradeForbidden, VaultLocked) as exc:
                 self._log(
                     role=role, tool=method, target=target, outcome="deny",
-                    code=exc.code, session_id=session_id,
+                    code=exc.code, session_id=session_id, source=source,
                 )
                 raise
             except VaultError as exc:
                 self._log(
                     role=role, tool=method, target=target, outcome="error",
-                    code=exc.code, session_id=session_id,
+                    code=exc.code, session_id=session_id, source=source,
                 )
                 raise
             finally:
@@ -282,8 +322,13 @@ class Service:
             if method not in QUIET_METHODS:
                 self._log(
                     role=role, tool=method, target=target, outcome="allow",
-                    session_id=session_id,
+                    session_id=session_id, source=source,
                 )
+            if method in _MUTATING_METHODS and self.auto_sync is not None:
+                try:
+                    self.auto_sync.notify_dirty()
+                except Exception:  # noqa: BLE001 - auto-sync signaling must never fail a write
+                    pass
             return result
 
     # ------------------------------------------------------------------ helpers
@@ -1091,7 +1136,93 @@ class Service:
             )
         except Exception:  # noqa: BLE001 - status must answer even mid-lock
             state["job"] = {}
+        state["auto_sync"] = (
+            self.auto_sync.status() if self.auto_sync is not None else None
+        )
         return state
+
+    def _h_auto_sync_config(self, params: dict, role: str, session_id: str) -> dict:
+        """Read or update background auto-sync settings on the headless daemon."""
+        if self.auto_sync is None:
+            return {"auto_sync": None}
+        kwargs: dict[str, Any] = {}
+        if "enabled" in params and params["enabled"] is not None:
+            kwargs["enabled"] = bool(params["enabled"])
+        if "interval_seconds" in params and params["interval_seconds"] is not None:
+            kwargs["interval_seconds"] = float(params["interval_seconds"])
+        if "debounce_seconds" in params and params["debounce_seconds"] is not None:
+            kwargs["debounce_seconds"] = float(params["debounce_seconds"])
+        if kwargs:
+            self.auto_sync.configure(**kwargs)
+        if params.get("trigger_now"):
+            self.auto_sync.trigger_now()
+        return {"auto_sync": self.auto_sync.status()}
+
+    def _h_remote_status(self, params: dict, role: str, session_id: str) -> dict:
+        """Return remote MCP HTTP server status without exposing secrets."""
+        if self.remote_mcp is None:
+            return {"enabled": False, "running": False}
+        return self.remote_mcp.status()
+
+    def _h_s3_config_get(self, params: dict, role: str, session_id: str) -> dict:
+        """Return S3 coordinates and masked credential presence (never secret_key)."""
+        from ..config import load_sync_config  # noqa: PLC0415
+
+        saved = load_sync_config()
+        sync_settings: dict[str, Any] = {}
+        try:
+            sync_settings = dict((self.session._require_meta().settings.get("sync") or {}))
+        except Exception:  # noqa: BLE001 - tolerate uninitialised settings
+            sync_settings = {}
+        access_key = str(saved.get("access_key") or "")
+        masked = (
+            f"{access_key[:4]}…{access_key[-4:]}"
+            if len(access_key) > 8
+            else ("***" if access_key else "")
+        )
+        return {
+            "mode": str(sync_settings.get("mode") or "legacy"),
+            "enabled": bool(sync_settings.get("enabled", False)),
+            "bucket": str(sync_settings.get("bucket") or ""),
+            "prefix": str(sync_settings.get("prefix") or ""),
+            "endpoint": str(sync_settings.get("endpoint") or ""),
+            "region": str(sync_settings.get("region") or ""),
+            "access_key_masked": masked,
+            "has_access_key": bool(access_key),
+            "has_secret_key": bool(saved.get("secret_key")),
+        }
+
+    def _h_s3_config_set(self, params: dict, role: str, session_id: str) -> dict:
+        """Update S3 coordinates in vault settings and credentials in local s3.json."""
+        from ..config import load_sync_config, save_sync_config  # noqa: PLC0415
+
+        saved = load_sync_config()
+        creds_changed = False
+        if "access_key" in params and isinstance(params["access_key"], str):
+            val = params["access_key"].strip()
+            if val:
+                saved["access_key"] = val
+                creds_changed = True
+        if "secret_key" in params and isinstance(params["secret_key"], str):
+            val = params["secret_key"].strip()
+            if val:
+                saved["secret_key"] = val
+                creds_changed = True
+        if creds_changed:
+            save_sync_config(saved)
+
+        meta = self.session._require_meta()
+        current = dict(meta.settings.get("sync") or {})
+        for key in ("bucket", "prefix", "endpoint", "region"):
+            if key in params and params[key] is not None:
+                current[key] = str(params[key]).strip()
+        if "enabled" in params and params["enabled"] is not None:
+            current["enabled"] = bool(params["enabled"])
+        meta.settings["sync"] = current
+        meta.save()
+        if creds_changed or any(k in params for k in ("bucket", "prefix", "endpoint", "region", "enabled")):
+            self.session._sync_manager = None
+        return self._h_s3_config_get({}, role, session_id)
 
     def _h_sync_now(self, params: dict, role: str, session_id: str) -> dict:
         """Start the two-way S3 mirror in the background and return immediately.
@@ -1426,6 +1557,10 @@ class Service:
         "vault.semantic_reindex": (_h_semantic_reindex, _BOTH),
         "vault.semantic_cache_clear": (_h_semantic_cache_clear, _UI_ONLY),
         "vault.sync_status": (_h_sync_status, _BOTH),
+        "vault.auto_sync_config": (_h_auto_sync_config, _UI_ONLY),
+        "vault.remote_status": (_h_remote_status, _UI_ONLY),
+        "vault.s3_config_get": (_h_s3_config_get, _UI_ONLY),
+        "vault.s3_config_set": (_h_s3_config_set, _UI_ONLY),
         "vault.sync_test": (_h_sync_test, _UI_ONLY),
         "vault.sync_now": (_h_sync_now, _UI_ONLY),
         "vault.sync_journal": (_h_sync_journal, _UI_MCP),

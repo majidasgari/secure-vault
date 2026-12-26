@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+#
+# sv — Secure Vault headless CLI and Textual TUI entry point.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PY="$ROOT/.venv/bin/python"
+
+if [ ! -x "$PY" ]; then
+  echo "sv: no virtualenv at $ROOT/.venv" >&2
+  echo "sv: run $ROOT/tools/bootstrap.sh first" >&2
+  exit 1
+fi
+
+export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+exec "$PY" -m vault.cli "$@"

@@ -2800,7 +2800,7 @@ class VaultSession:
                 "sync_journal slice: pushed=%s failed=%s pending=%d more=True thread=%s",
                 pushed["pushed"],
                 pushed["failed"],
-                len(pending),
+                pending,
                 threading.current_thread().name,
             )
             return {

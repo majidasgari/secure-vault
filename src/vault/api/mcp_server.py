@@ -13,7 +13,7 @@ import urllib.parse
 from typing import Any, BinaryIO, Callable
 
 from .. import __version__
-from ..errors import VaultError, VaultLocked, VaultNotRunning
+from ..errors import PermissionDenied, VaultError, VaultLocked, VaultNotRunning
 from .client import VaultClient
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
@@ -43,6 +43,44 @@ INSTRUCTIONS = (
     "text; target = another note), relations(path) reads them back and graph() returns every edge. "
     "search_entities(query) finds an entity by its name or any field — call it before creating an "
     "entity and whenever a person or company comes up, so the same one is never duplicated."
+)
+
+HEADLESS_INSTRUCTIONS = (
+    "Personal encrypted vault (headless/remote mode). The content of secret/secretfile "
+    "files is never returned to agents by read_file/read_lines/search, and desktop-only "
+    "approval tools are disabled in headless mode. "
+    "Knowledge graph: people, companies, projects and other entities are ordinary notes under "
+    "'/گراف دانش/' (one subfolder per kind — e.g. افراد، شرکت ها، موضوعات). An entity note is a "
+    "'# title' line, one abstract paragraph, then the body. Its infobox is structured data, never "
+    "a markdown table: set_relations(path, [{label: 'نقش', target: '/path/to/company.md'}, "
+    "{label: 'متولد', value: '۱۳۶۰'}]) writes the rows (label = the relation type; value = plain "
+    "text; target = another note), relations(path) reads them back and graph() returns every edge. "
+    "search_entities(query) finds an entity by its name or any field — call it before creating an "
+    "entity and whenever a person or company comes up, so the same one is never duplicated."
+)
+
+#: Tools that require a local desktop GUI or local tmpfs file handoff.
+DESKTOP_ONLY_TOOLS: frozenset[str] = frozenset(
+    {"request_open_secret", "secret_request_status", "show_learning_card"}
+)
+
+#: Mutating tools disabled when a caller holds a read-only token.
+READ_ONLY_EXCLUDED_TOOLS: frozenset[str] = frozenset(
+    {
+        "write_file",
+        "write_lines",
+        "mkdir",
+        "file_ops",
+        "set_sensitivity",
+        "write_folder_note",
+        "write_file_note",
+        "set_relations",
+        "learning_start",
+        "learning_seen",
+        "learning_stop",
+        "semantic_reindex",
+        "sync_journal",
+    }
 )
 
 # JSON-RPC error codes.
@@ -497,12 +535,52 @@ _TOOL_SPECS: list[dict[str, Any]] = [
 _TOOL_MAP: dict[str, dict[str, Any]] = {spec["name"]: spec for spec in _TOOL_SPECS}
 
 
-def _wire_tools() -> list[dict[str, Any]]:
+def _wire_tools(*, headless: bool = False, read_only: bool = False) -> list[dict[str, Any]]:
     """Return the tool specifications without the internal ``call`` key."""
-    return [
-        {key: value for key, value in spec.items() if key != "call"}
-        for spec in _TOOL_SPECS
-    ]
+    tools: list[dict[str, Any]] = []
+    for spec in _TOOL_SPECS:
+        name = spec["name"]
+        if headless and name in DESKTOP_ONLY_TOOLS:
+            continue
+        if read_only and name in READ_ONLY_EXCLUDED_TOOLS:
+            continue
+        tools.append({key: value for key, value in spec.items() if key != "call"})
+    return tools
+
+
+def _filter_secret_items(items: Any) -> list[dict[str, Any]]:
+    """Drop entries whose sensitivity is not ``normal`` (used by ``hide_secrets``)."""
+    if not isinstance(items, list):
+        return []
+    kept: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        level = item.get("sensitivity")
+        if level is not None and level != "normal":
+            continue
+        if item.get("secret") is True:
+            continue
+        kept.append(item)
+    return kept
+
+
+def _strip_secrets_from_digest(node: dict[str, Any]) -> dict[str, Any]:
+    """Recursively strip non-``normal`` entries from a ``digest`` tree."""
+    out = dict(node)
+    if isinstance(out.get("entries"), list):
+        cleaned: list[dict[str, Any]] = []
+        for child in out["entries"]:
+            if not isinstance(child, dict):
+                continue
+            level = child.get("sensitivity")
+            if level is not None and level != "normal":
+                continue
+            cleaned.append(
+                _strip_secrets_from_digest(child) if isinstance(child.get("entries"), list) else child
+            )
+        out["entries"] = cleaned
+    return out
 
 
 RESOURCES: list[dict[str, Any]] = [
@@ -559,6 +637,9 @@ class MCPServer:
         stdout: BinaryIO | None = None,
         stderr: Any | None = None,
         debug: bool = False,
+        headless: bool = False,
+        read_only: bool = False,
+        hide_secrets: bool = False,
     ) -> None:
         """Bind the server to ``client`` and the stdio streams."""
         self.client = client
@@ -566,6 +647,9 @@ class MCPServer:
         self._out = stdout if stdout is not None else sys.stdout.buffer
         self._err = stderr if stderr is not None else sys.stderr
         self.debug = debug
+        self.headless = bool(headless)
+        self.read_only = bool(read_only)
+        self.hide_secrets = bool(hide_secrets)
 
     # ------------------------------------------------------------------ transport
     def serve(self) -> int:
@@ -663,7 +747,7 @@ class MCPServer:
         if method == "ping":
             return {}
         if method == "tools/list":
-            return {"tools": _wire_tools()}
+            return {"tools": _wire_tools(headless=self.headless, read_only=self.read_only)}
         if method == "tools/call":
             return self._tools_call(params)
         if method == "resources/list":
@@ -696,7 +780,7 @@ class MCPServer:
                 "prompts": {},
             },
             "serverInfo": {"name": "secure-vault", "version": __version__},
-            "instructions": INSTRUCTIONS,
+            "instructions": HEADLESS_INSTRUCTIONS if self.headless else INSTRUCTIONS,
         }
 
     def _tools_call(self, params: dict) -> dict:
@@ -706,8 +790,10 @@ class MCPServer:
         if not isinstance(arguments, dict):
             arguments = {}
         spec = _TOOL_MAP.get(name) if isinstance(name, str) else None
-        if spec is None:
+        if spec is None or (self.headless and name in DESKTOP_ONLY_TOOLS):
             raise _RPCError(INVALID_PARAMS, f"unknown tool: {name}")
+        if self.read_only and name in READ_ONLY_EXCLUDED_TOOLS:
+            return _tool_error(PermissionDenied("read_only_token", details={"tool": name}))
         required = spec["inputSchema"].get("required", [])
         missing = [key for key in required if key not in arguments or arguments[key] is None]
         if missing:
@@ -724,6 +810,8 @@ class MCPServer:
             return _tool_error(exc)
         if not isinstance(payload, dict):
             payload = {"result": payload}
+        if self.hide_secrets:
+            payload = self._apply_hide_secrets(str(name), payload)
         text = json.dumps(payload, ensure_ascii=False, indent=2)
         return {
             "content": [{"type": "text", "text": text}],
@@ -777,12 +865,37 @@ class MCPServer:
             raise _RPCError(SERVER_ERROR, exc.message, exc.to_dict()) from exc
         except VaultError as exc:
             raise _RPCError(SERVER_ERROR, exc.message, exc.to_dict()) from exc
+        if self.hide_secrets and kind in ("root", "recent", "folder"):
+            key = "entries" if isinstance(payload.get("entries"), list) else "results"
+            if isinstance(payload.get(key), list):
+                payload = dict(payload)
+                payload[key] = _filter_secret_items(payload[key])
         text = (
             json.dumps(payload, ensure_ascii=False, indent=2)
             if mime == "application/json"
             else str(payload.get("content", ""))
         )
         return {"contents": [{"uri": uri, "mimeType": mime, "text": text}]}
+
+    @staticmethod
+    def _apply_hide_secrets(tool_name: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Filter non-``normal`` entries out of metadata tool responses."""
+        if tool_name == "list_folder" and isinstance(payload.get("entries"), list):
+            out = dict(payload)
+            out["entries"] = _filter_secret_items(out["entries"])
+            return out
+        if tool_name == "digest":
+            return _strip_secrets_from_digest(payload)
+        if tool_name in ("search_filenames", "files_by_tag") and isinstance(
+            payload.get("results"), list
+        ):
+            out = dict(payload)
+            filtered = _filter_secret_items(out["results"])
+            out["results"] = filtered
+            if "count" in out:
+                out["count"] = len(filtered)
+            return out
+        return payload
 
     @staticmethod
     def _error_envelope(
@@ -800,4 +913,7 @@ __all__ = [
     "SUPPORTED_PROTOCOL_VERSIONS",
     "DEFAULT_PROTOCOL_VERSION",
     "INSTRUCTIONS",
+    "HEADLESS_INSTRUCTIONS",
+    "DESKTOP_ONLY_TOOLS",
+    "READ_ONLY_EXCLUDED_TOOLS",
 ]

@@ -38,6 +38,7 @@ from .transport import (
 LOG = logging.getLogger(__name__)
 
 TOKENS_FILENAME = "tokens.json"
+ADMIN_TOKEN_FILENAME = "admin.token"
 
 
 def _error_response(request_id: Any, exc: VaultError) -> dict[str, Any]:
@@ -116,6 +117,8 @@ class VaultSocketServer:
         runtime_dir: Path | str | None = None,
         token: str | None = None,
         endpoint: Endpoint | dict[str, Any] | str | None = None,
+        enable_admin_token: bool = False,
+        admin_token: str | None = None,
     ) -> None:
         """Bind the server to ``service``; nothing is created until :meth:`start`."""
         self.service = service
@@ -130,7 +133,12 @@ class VaultSocketServer:
         self.endpoint = self._resolve_endpoint(endpoint)
         self.endpoint_file = self.runtime_dir / ENDPOINT_FILENAME
         self.token_file = self.runtime_dir / TOKENS_FILENAME
+        self.admin_token_file = self.runtime_dir / ADMIN_TOKEN_FILENAME
         self.mcp_token = token or secrets.token_hex(32)
+        self.enable_admin_token = bool(enable_admin_token or admin_token is not None)
+        self.admin_token: str | None = (
+            (admin_token or secrets.token_hex(32)) if self.enable_admin_token else None
+        )
         self._server: Any = None
         self._thread: threading.Thread | None = None
         self._counter = 0
@@ -189,12 +197,18 @@ class VaultSocketServer:
         write_endpoint(self.runtime_dir, self.endpoint)
 
     def _write_tokens(self) -> None:
-        """Atomically write ``tokens.json`` with mode ``0600``."""
+        """Atomically write ``tokens.json`` (MCP-only) and optional ``admin.token`` (0600)."""
         payload = json.dumps(
             {"mcp": self.mcp_token, "created_at": now_ms()}, ensure_ascii=False
         ).encode("utf-8")
         atomic_write_bytes(self.token_file, payload)
         restrict(self.token_file, 0o600)
+        if self.enable_admin_token and self.admin_token:
+            admin_payload = json.dumps(
+                {"ui": self.admin_token, "created_at": now_ms()}, ensure_ascii=False
+            ).encode("utf-8")
+            atomic_write_bytes(self.admin_token_file, admin_payload)
+            restrict(self.admin_token_file, 0o600)
 
     def _probe_existing(self) -> None:
         """Raise :class:`AlreadyExists` when a live daemon already serves this runtime dir."""
@@ -252,7 +266,12 @@ class VaultSocketServer:
         if self._thread is not None:
             self._thread.join(timeout=5.0)
             self._thread = None
-        for path in (self.endpoint_file, self.socket_path, self.token_file):
+        for path in (
+            self.endpoint_file,
+            self.socket_path,
+            self.token_file,
+            self.admin_token_file,
+        ):
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -315,7 +334,21 @@ class VaultSocketServer:
                 "ok": False,
                 "error": {"code": "BAD_REQUEST", "message": "missing_method", "details": {}},
             }
-        if not isinstance(token, str) or not hmac.compare_digest(token, self.mcp_token):
+        role: str | None = None
+        source: str | None = None
+        if isinstance(token, str):
+            if hmac.compare_digest(token, self.mcp_token):
+                role = ROLE_MCP
+            elif (
+                self.enable_admin_token
+                and self.admin_token
+                and hmac.compare_digest(token, self.admin_token)
+            ):
+                from .service import ROLE_UI  # noqa: PLC0415
+
+                role = ROLE_UI
+                source = "cli"
+        if role is None:
             self.service._log(
                 role=ROLE_MCP,
                 tool=method,
@@ -336,7 +369,7 @@ class VaultSocketServer:
             }
         try:
             result = self.service.dispatch(
-                method, params, role=ROLE_MCP, session_id=session_id
+                method, params, role=role, session_id=session_id, source=source
             )
         except VaultError as exc:
             return _error_response(request_id, exc)
@@ -355,4 +388,5 @@ __all__ = [
     "ENDPOINT_FILENAME",
     "SOCKET_FILENAME",
     "TOKENS_FILENAME",
+    "ADMIN_TOKEN_FILENAME",
 ]

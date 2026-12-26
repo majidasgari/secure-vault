@@ -102,6 +102,59 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="with --import-s3: park a different vault already in --home instead of refusing",
     )
+    parser.add_argument(
+        "--no-admin-token",
+        action="store_true",
+        help="do not write runtime admin.token for CLI/TUI UI-role access",
+    )
+    parser.add_argument(
+        "--no-auto-sync",
+        action="store_true",
+        help="disable the background journal auto-sync scheduler",
+    )
+    parser.add_argument(
+        "--sync-interval",
+        type=float,
+        default=45.0,
+        help="seconds between periodic auto-sync checks (default: 45)",
+    )
+    parser.add_argument(
+        "--sync-debounce",
+        type=float,
+        default=3.0,
+        help="seconds to wait after a write before pushing (default: 3)",
+    )
+    parser.add_argument(
+        "--remote-mcp",
+        action="store_true",
+        help="serve Remote MCP over Streamable HTTP (/mcp and /mcp/profile)",
+    )
+    parser.add_argument(
+        "--remote-host",
+        default="127.0.0.1",
+        help="listen host for Remote MCP HTTP server (default: 127.0.0.1)",
+    )
+    parser.add_argument(
+        "--remote-port",
+        type=int,
+        default=8765,
+        help="listen port for Remote MCP HTTP server (default: 8765)",
+    )
+    parser.add_argument(
+        "--public-url",
+        default="",
+        help="public HTTPS base URL advertised in OAuth metadata (e.g. https://vault.example.com)",
+    )
+    parser.add_argument(
+        "--no-profile-mcp",
+        action="store_true",
+        help="disable /mcp/profile on the Remote MCP HTTP server",
+    )
+    parser.add_argument(
+        "--remote-allow-lan",
+        action="store_true",
+        help="allow binding Remote MCP HTTP server to a non-loopback address",
+    )
     parser.add_argument("--debug", action="store_true", help="verbose logging")
     return parser.parse_args(argv)
 
@@ -198,27 +251,74 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         session = VaultSession.create(home, password)
 
+    service = Service(session)
+    from .core.auto_sync import AutoSyncScheduler  # noqa: PLC0415
+
+    auto_sync = AutoSyncScheduler(
+        session,
+        enabled=not args.no_auto_sync,
+        interval_seconds=args.sync_interval,
+        debounce_seconds=args.sync_debounce,
+    )
+    service.attach_auto_sync(auto_sync)
+
+    remote_mcp = None
+    if args.remote_mcp:
+        from .api.mcp_http import RemoteMCPServer  # noqa: PLC0415
+
+        try:
+            remote_mcp = RemoteMCPServer(
+                service,
+                host=args.remote_host,
+                port=args.remote_port,
+                public_url=args.public_url,
+                enable_profile=not args.no_profile_mcp,
+                allow_non_loopback=args.remote_allow_lan,
+            )
+            service.attach_remote_mcp(remote_mcp)
+        except Exception as exc:  # noqa: BLE001 - report config errors clearly
+            LOG.error("could not configure Remote MCP server: %s", exc)
+            session.close()
+            return 2
+
     runtime_dir = Path(args.socket).parent if args.socket else None
     server = VaultSocketServer(
-        Service(session), socket_path=args.socket, runtime_dir=runtime_dir
+        service,
+        socket_path=args.socket,
+        runtime_dir=runtime_dir,
+        enable_admin_token=not args.no_admin_token,
     )
     try:
         server.start()
+        auto_sync.start()
+        if remote_mcp is not None:
+            remote_mcp.start()
     except Exception as exc:  # noqa: BLE001 - report startup failures clearly
-        LOG.error("could not start the socket server: %s", exc)
+        LOG.error("could not start the daemon: %s", exc)
+        if remote_mcp is not None:
+            remote_mcp.stop()
+        auto_sync.stop()
+        server.stop()
         session.close()
         return 1
 
     LOG.info(
-        "daemon ready on %s (home=%s, locked=%s)", server.address, home, session.is_locked
+        "daemon ready on %s (home=%s, locked=%s, auto_sync=%s, remote_mcp=%s)",
+        server.address,
+        home,
+        session.is_locked,
+        not args.no_auto_sync,
+        bool(remote_mcp is not None),
     )
     if args.json_events:
-        event = {
+        event: dict[str, object] = {
             "event": "ready",
             "socket": str(server.socket_path),
             "endpoint": server.endpoint.to_json(),
             "home": str(home),
             "locked": bool(session.is_locked),
+            "auto_sync": auto_sync.status(),
+            "remote_mcp": remote_mcp.status() if remote_mcp is not None else {"enabled": False},
         }
         print(json.dumps(event, ensure_ascii=False), flush=True)
 
@@ -233,6 +333,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         stop.wait()
     finally:
+        if remote_mcp is not None:
+            remote_mcp.stop()
+        auto_sync.stop()
         server.stop()
         session.close()
     return 0
