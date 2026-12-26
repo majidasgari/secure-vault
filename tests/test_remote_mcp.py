@@ -382,6 +382,119 @@ class RemoteMCPTest(unittest.TestCase):
         )
         self.assertEqual(st, 401)
 
+    def test_gemini_wildcard_redirect_and_confidential_no_pkce(self) -> None:
+        # Register a confidential client with Gemini's wildcard redirect URI
+        reg = self.auth.register_oauth_client(
+            {
+                "client_name": "Gemini",
+                "redirect_uris": [
+                    "https://oauth-redirect.googleusercontent.com/r/*",
+                    "https://vertexaisearch.cloud.google.com/oauth-redirect",
+                ],
+                "token_endpoint_auth_method": "client_secret_post",
+            }
+        )
+        cid = reg["client_id"]
+        csec = reg["client_secret"]
+        dynamic_cb = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom_mcp-123"
+
+        # Unrelated host must still be rejected
+        bad_qs = urllib.parse.urlencode(
+            {
+                "client_id": cid,
+                "redirect_uri": "https://evil.example.com/r/123",
+                "response_type": "code",
+            }
+        )
+        st, _, _ = self._req("GET", f"/oauth/authorize?{bad_qs}")
+        self.assertEqual(st, 400)
+
+        # Public client without PKCE must still be rejected
+        pub = self.auth.register_oauth_client(
+            {
+                "client_name": "PublicNoPkce",
+                "redirect_uris": ["https://oauth-redirect.googleusercontent.com/r/*"],
+                "token_endpoint_auth_method": "none",
+            }
+        )
+        pub_qs = urllib.parse.urlencode(
+            {"client_id": pub["client_id"], "redirect_uri": dynamic_cb, "response_type": "code"}
+        )
+        st, _, _ = self._req("GET", f"/oauth/authorize?{pub_qs}")
+        self.assertEqual(st, 400)
+
+        # Confidential Gemini client without PKCE succeeds with dynamic callback URI
+        qs = urllib.parse.urlencode(
+            {
+                "client_id": cid,
+                "redirect_uri": dynamic_cb,
+                "response_type": "code",
+                "state": "gem1",
+            }
+        )
+        st, _, html_body = self._req("GET", f"/oauth/authorize?{qs}")
+        self.assertEqual(st, 200)
+        marker = 'name="csrf" value="'
+        csrf = html_body.decode("utf-8").split(marker, 1)[1].split('"', 1)[0]
+
+        form = urllib.parse.urlencode(
+            {
+                "csrf": csrf,
+                "client_id": cid,
+                "redirect_uri": dynamic_cb,
+                "state": "gem1",
+                "password": "admin-pass-123",
+                "decision": "allow",
+            }
+        ).encode()
+        st, hdrs, _ = self._req(
+            "POST",
+            "/oauth/authorize",
+            body=form,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        self.assertEqual(st, 302)
+        loc_q = urllib.parse.parse_qs(urllib.parse.urlsplit(hdrs["Location"]).query)
+        self.assertEqual(loc_q["state"][0], "gem1")
+        code = loc_q["code"][0]
+
+        # Wrong secret fails
+        bad_tok = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "client_id": cid,
+                "client_secret": "wrong",
+                "redirect_uri": dynamic_cb,
+            }
+        ).encode()
+        st, _, _ = self._req(
+            "POST",
+            "/oauth/token",
+            body=bad_tok,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        self.assertEqual(st, 401)
+
+        # Valid secret succeeds
+        good_tok = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "client_id": cid,
+                "client_secret": csec,
+                "redirect_uri": dynamic_cb,
+            }
+        ).encode()
+        st, _, raw = self._req(
+            "POST",
+            "/oauth/token",
+            body=good_tok,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(json.loads(raw)["access_token"].startswith("sva_"))
+
 
 if __name__ == "__main__":
     unittest.main()

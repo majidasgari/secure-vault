@@ -313,6 +313,36 @@ def _cmd_oauth(args: argparse.Namespace) -> int:
             ],
         )
         return 0
+    if args.action == "create-client":
+        uris = list(args.redirect_uri or [])
+        if args.preset == "gemini":
+            for u in (
+                "https://oauth-redirect.googleusercontent.com/r/*",
+                "https://oauth-redirect-sandbox.googleusercontent.com/r/*",
+                "https://oauth-redirect-test.googleusercontent.com/r/*",
+                "https://vertexaisearch.cloud.google.com/oauth-redirect",
+            ):
+                if u not in uris:
+                    uris.append(u)
+        if not uris:
+            print("Provide at least one --redirect-uri or --preset gemini.", file=sys.stderr)
+            return 2
+        auth_method = args.auth_method or (
+            "client_secret_post" if args.preset == "gemini" else "none"
+        )
+        try:
+            reg = store.register_oauth_client(
+                {
+                    "client_name": args.name,
+                    "redirect_uris": uris,
+                    "token_endpoint_auth_method": auth_method,
+                }
+            )
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        _print_json(reg)
+        return 0
     if args.action == "revoke":
         ok = store.revoke_oauth_client(args.client_id)
         if not ok:
@@ -476,6 +506,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_oa_ls = oa_sub.add_parser("clients", help="List registered OAuth clients")
     p_oa_ls.add_argument("--json", action="store_true")
     p_oa_ls.set_defaults(func=_cmd_oauth)
+    p_oa_cc = oa_sub.add_parser("create-client", help="Register an OAuth client manually")
+    p_oa_cc.add_argument("name")
+    p_oa_cc.add_argument("--preset", choices=["gemini"], default=None)
+    p_oa_cc.add_argument("--redirect-uri", action="append", default=[])
+    p_oa_cc.add_argument(
+        "--auth-method",
+        choices=["none", "client_secret_post", "client_secret_basic"],
+        default=None,
+    )
+    p_oa_cc.set_defaults(func=_cmd_oauth)
     p_oa_rv = oa_sub.add_parser("revoke", help="Revoke an OAuth client and its tokens")
     p_oa_rv.add_argument("client_id")
     p_oa_rv.set_defaults(func=_cmd_oauth)

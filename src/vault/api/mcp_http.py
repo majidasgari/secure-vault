@@ -30,7 +30,7 @@ from ..web.events import EventBus, Subscription
 from ..web.server import FONT_FILENAME, FONT_ROUTE, WEBUI_DIR, _STATIC_TYPES
 from .mcp_server import MCPServer
 from .profile_mcp import ProfileMCPServer
-from .remote_auth import SUPPORTED_SCOPES, AuthPrincipal, RemoteAuthStore
+from .remote_auth import SUPPORTED_SCOPES, AuthPrincipal, RemoteAuthStore, redirect_uri_matches
 from .service import ROLE_MCP, Service
 
 _REMOTE_WEB_BLOCKED_METHODS = frozenset(
@@ -681,13 +681,36 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
         if not client:
             self._send_json(400, {"error": "invalid_client"})
             return
-        if redirect_uri not in client.get("redirect_uris", []):
-            self._send_json(400, {"error": "invalid_redirect_uri"})
+        if not redirect_uri_matches(client.get("redirect_uris", []), redirect_uri):
+            LOG.warning(
+                "oauth invalid_redirect_uri: client=%s got=%r allowed=%r",
+                client_id,
+                redirect_uri,
+                client.get("redirect_uris", []),
+            )
+            self._send_json(
+                400,
+                {
+                    "error": "invalid_redirect_uri",
+                    "error_description": f"redirect_uri not registered: {redirect_uri}",
+                },
+            )
             return
         if response_type != "code":
             self._send_json(400, {"error": "unsupported_response_type"})
             return
-        if code_challenge_method != "S256" or not code_challenge:
+        is_confidential = owner.auth.is_confidential_client(client_id)
+        if code_challenge:
+            if code_challenge_method != "S256":
+                self._send_json(
+                    400,
+                    {
+                        "error": "invalid_request",
+                        "error_description": "PKCE S256 code_challenge_method required",
+                    },
+                )
+                return
+        elif not is_confidential:
             self._send_json(
                 400,
                 {
@@ -741,8 +764,13 @@ class _MCPHTTPHandler(BaseHTTPRequestHandler):
         csrf = form.get("csrf", "")
 
         client = owner.auth.get_oauth_client(client_id)
-        if not client or redirect_uri not in client.get("redirect_uris", []):
-            self._send_json(400, {"error": "invalid_request"})
+        if not client or not redirect_uri_matches(client.get("redirect_uris", []), redirect_uri):
+            LOG.warning(
+                "oauth authorize POST invalid_redirect_uri: client=%s got=%r",
+                client_id,
+                redirect_uri,
+            )
+            self._send_json(400, {"error": "invalid_redirect_uri"})
             return
         if not owner.auth.consume_csrf_token(csrf):
             self._send_json(400, {"error": "invalid_csrf"})

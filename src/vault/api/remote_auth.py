@@ -103,15 +103,45 @@ def _verify_password(password: str, stored_hash: str) -> bool:
     return False
 
 
-def _validate_redirect_uri(uri: str) -> bool:
-    """Allow ``https://`` anywhere and ``http://`` only on loopback hosts."""
+def _validate_redirect_uri(uri: str, *, allow_wildcard: bool = False) -> bool:
+    """Allow ``https://`` anywhere and ``http://`` only on loopback hosts.
+
+    When ``allow_wildcard`` is True (registration patterns only), a single trailing ``/*``
+    is allowed (e.g. ``https://oauth-redirect.googleusercontent.com/r/*``).
+    """
     if not isinstance(uri, str) or not uri:
         return False
+    if "*" in uri:
+        if not allow_wildcard or not uri.endswith("/*") or uri.count("*") != 1:
+            return False
     parsed = urllib.parse.urlsplit(uri)
+    if ".." in (parsed.path or "").split("/"):
+        return False
     if parsed.scheme == "https" and parsed.netloc:
         return True
     if parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1"):
         return True
+    return False
+
+
+def redirect_uri_matches(allowed_uris: list[str], candidate: str) -> bool:
+    """Return True iff ``candidate`` matches an exact or trailing-``/*`` registered URI."""
+    if not _validate_redirect_uri(candidate, allow_wildcard=False):
+        return False
+    cand = urllib.parse.urlsplit(candidate)
+    for pattern in allowed_uris:
+        if not isinstance(pattern, str) or not pattern:
+            continue
+        if pattern == candidate:
+            return True
+        if pattern.endswith("/*") and pattern.count("*") == 1:
+            pat = urllib.parse.urlsplit(pattern)
+            if (
+                pat.scheme == cand.scheme
+                and pat.netloc == cand.netloc
+                and cand.path.startswith(pat.path[:-1])
+            ):
+                return True
     return False
 
 
@@ -302,7 +332,11 @@ class RemoteAuthStore:
         redirect_uris = payload.get("redirect_uris")
         if not isinstance(redirect_uris, list) or not redirect_uris:
             raise ValueError("redirect_uris must be a non-empty list")
-        valid_uris = [str(u) for u in redirect_uris if _validate_redirect_uri(str(u))]
+        valid_uris = [
+            str(u)
+            for u in redirect_uris
+            if _validate_redirect_uri(str(u), allow_wildcard=True)
+        ]
         if len(valid_uris) != len(redirect_uris):
             raise ValueError("redirect_uris must use https:// or http://localhost")
 
@@ -351,13 +385,25 @@ class RemoteAuthStore:
 
     def get_oauth_client(self, client_id: str) -> dict[str, Any] | None:
         with self._lock:
+            self._reload_if_changed()
             client = self._data["oauth_clients"].get(client_id)
             if isinstance(client, dict) and not client.get("revoked"):
                 return {k: v for k, v in client.items() if k != "client_secret_hash"}
         return None
 
+    def is_confidential_client(self, client_id: str) -> bool:
+        with self._lock:
+            self._reload_if_changed()
+            client = self._data["oauth_clients"].get(client_id)
+            return bool(
+                isinstance(client, dict)
+                and not client.get("revoked")
+                and client.get("client_secret_hash")
+            )
+
     def verify_client_secret(self, client_id: str, client_secret: str | None) -> bool:
         with self._lock:
+            self._reload_if_changed()
             client = self._data["oauth_clients"].get(client_id)
             if not isinstance(client, dict) or client.get("revoked"):
                 return False
@@ -415,8 +461,11 @@ class RemoteAuthStore:
         scope: str = "",
         resource: str = "",
     ) -> str:
-        if code_challenge_method != "S256" or not code_challenge:
-            raise ValueError("PKCE S256 code_challenge is required")
+        if code_challenge:
+            if code_challenge_method != "S256":
+                raise ValueError("PKCE S256 code_challenge_method is required")
+        elif not self.is_confidential_client(client_id):
+            raise ValueError("PKCE S256 code_challenge is required for public clients")
         code = secrets.token_urlsafe(32)
         with self._lock:
             now_s = time.time()
@@ -427,7 +476,7 @@ class RemoteAuthStore:
                 "client_id": client_id,
                 "redirect_uri": redirect_uri,
                 "code_challenge": code_challenge,
-                "code_challenge_method": code_challenge_method,
+                "code_challenge_method": code_challenge_method if code_challenge else "",
                 "scope": scope or " ".join(SUPPORTED_SCOPES),
                 "resource": resource,
                 "expires_at": now_s + AUTH_CODE_TTL_SECONDS,
@@ -485,14 +534,17 @@ class RemoteAuthStore:
                 raise ValueError("client_mismatch")
             if entry["redirect_uri"] != redirect_uri:
                 raise ValueError("redirect_uri_mismatch")
-            if not code_verifier:
-                raise ValueError("missing_code_verifier")
-            expected = _pkce_s256(code_verifier)
-            if not hmac.compare_digest(expected, str(entry["code_challenge"])):
-                raise ValueError("invalid_code_verifier")
             client = self._data["oauth_clients"].get(client_id)
             if not isinstance(client, dict) or client.get("revoked"):
                 raise ValueError("unknown_or_revoked_client")
+            if entry["code_challenge"]:
+                if not code_verifier:
+                    raise ValueError("missing_code_verifier")
+                expected = _pkce_s256(code_verifier)
+                if not hmac.compare_digest(expected, str(entry["code_challenge"])):
+                    raise ValueError("invalid_code_verifier")
+            elif not client.get("client_secret_hash"):
+                raise ValueError("missing_code_challenge")
             return self._issue_tokens(
                 client_id, str(client.get("client_name") or "oauth"), entry["scope"]
             )
@@ -752,5 +804,6 @@ __all__ = [
     "SUPPORTED_SCOPES",
     "AuthPrincipal",
     "RemoteAuthStore",
+    "redirect_uri_matches",
     "remote_auth_path",
 ]
