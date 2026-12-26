@@ -44,7 +44,7 @@
           "size": 4,
           "encrypted": 1,
           "sensitivity": "normal",
-          "mtime": 1795784319032,
+          "mtime": 1797777445545,
           "emoji": null,
           "rev": 2,
           "tags": []
@@ -294,8 +294,8 @@
           "rev": 2,
           "payload": {
             "scope": "file",
-            "id": "9da16e849fa5f651222c96f302b32ed9",
-            "enc": "U1ZMVAEBAABlOsRCZEaHQ1WcvRtMWf2qjoUcW9hvHPX1IsgUlSh/lcPht+Fv1SoW2o5aUGOaa0xfn1KkgZoyklUo"
+            "id": "2a583a85903584e195919acc13f3e154",
+            "enc": "U1ZMVAEBAAAK7LHVModSENNFpmMATunZeyxG3Sm/lcgJrzSBK36DB3ba8/N5vUzRlbZNHDXGZlqDuVusfbkJVuX2"
           }
         }
       ],
@@ -335,6 +335,73 @@
       "after": [],
       "conflicts": 0,
       "applied": 1
+    },
+    {
+      "name": "icon_and_rel_bump_the_revision",
+      "before": [
+        {
+          "logical_path": "a.md",
+          "blob_id": "blob-1",
+          "is_dir": 0,
+          "size": 4,
+          "encrypted": 1,
+          "sensitivity": "normal",
+          "mtime": 1,
+          "emoji": null,
+          "rev": 1,
+          "tags": []
+        }
+      ],
+      "ops": [
+        {
+          "op_id": "desktop-000011",
+          "client": "desktop",
+          "seq": 11,
+          "ts": 1011,
+          "kind": "icon",
+          "path": "a.md",
+          "base_rev": 1,
+          "rev": 2,
+          "payload": {
+            "icon": "data:image/png;base64,AA=="
+          }
+        },
+        {
+          "op_id": "desktop-000012",
+          "client": "desktop",
+          "seq": 12,
+          "ts": 1012,
+          "kind": "rel",
+          "path": "a.md",
+          "base_rev": 2,
+          "rev": 3,
+          "payload": {
+            "relations": [
+              {
+                "label": "نوع",
+                "target": "",
+                "value": "تست"
+              }
+            ]
+          }
+        }
+      ],
+      "after": [
+        {
+          "logical_path": "a.md",
+          "blob_id": "blob-1",
+          "is_dir": 0,
+          "size": 4,
+          "encrypted": 1,
+          "sensitivity": "normal",
+          "mtime": 1,
+          "emoji": null,
+          "rev": 3,
+          "tags": []
+        }
+      ],
+      "conflicts": 0,
+      "applied": 2
     }
   ]
 }

@@ -150,6 +150,21 @@ def scenarios(session) -> list[dict]:
             [],
             [op("delete", "ghost.md", base=0, seq=9)],
         ),
+        scenario(
+            session,
+            "icon_and_rel_bump_the_revision",
+            [{"logical_path": "a.md", "blob_id": "blob-1", "size": 4, "rev": 1}],
+            [
+                op("icon", "a.md", base=1, seq=11, icon="data:image/png;base64,AA=="),
+                op(
+                    "rel",
+                    "a.md",
+                    base=2,
+                    seq=12,
+                    relations=[{"label": "نوع", "target": "", "value": "تست"}],
+                ),
+            ],
+        ),
     ]
 
 

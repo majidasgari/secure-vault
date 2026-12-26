@@ -4,7 +4,7 @@
     {
       "name": "put_on_current",
       "op": {
-        "op_id": "desktop-25347",
+        "op_id": "desktop-23812",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -31,7 +31,7 @@
     {
       "name": "put_on_stale",
       "op": {
-        "op_id": "desktop-36256",
+        "op_id": "desktop-46802",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -58,7 +58,7 @@
     {
       "name": "put_new_file",
       "op": {
-        "op_id": "desktop-05211",
+        "op_id": "desktop-80971",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -85,7 +85,7 @@
     {
       "name": "put_after_our_delete",
       "op": {
-        "op_id": "desktop-59212",
+        "op_id": "desktop-74258",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -112,7 +112,7 @@
     {
       "name": "put_after_older_delete",
       "op": {
-        "op_id": "desktop-79916",
+        "op_id": "desktop-51190",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -139,7 +139,7 @@
     {
       "name": "put_resolution",
       "op": {
-        "op_id": "desktop-38690",
+        "op_id": "desktop-46190",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -167,7 +167,7 @@
     {
       "name": "delete_on_current",
       "op": {
-        "op_id": "desktop-88455",
+        "op_id": "desktop-80148",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -189,7 +189,7 @@
     {
       "name": "delete_on_stale",
       "op": {
-        "op_id": "desktop-60776",
+        "op_id": "desktop-85134",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -211,7 +211,7 @@
     {
       "name": "delete_missing",
       "op": {
-        "op_id": "desktop-32948",
+        "op_id": "desktop-16442",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -233,7 +233,7 @@
     {
       "name": "rename_free_target",
       "op": {
-        "op_id": "desktop-79834",
+        "op_id": "desktop-48627",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -257,7 +257,7 @@
     {
       "name": "rename_taken_target",
       "op": {
-        "op_id": "desktop-66504",
+        "op_id": "desktop-00814",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -281,7 +281,7 @@
     {
       "name": "rename_stale_source",
       "op": {
-        "op_id": "desktop-16815",
+        "op_id": "desktop-15232",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -305,7 +305,7 @@
     {
       "name": "rename_missing_source",
       "op": {
-        "op_id": "desktop-83350",
+        "op_id": "desktop-10886",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -329,7 +329,7 @@
     {
       "name": "note_on_current",
       "op": {
-        "op_id": "desktop-56402",
+        "op_id": "desktop-30434",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -339,8 +339,8 @@
         "rev": 2,
         "payload": {
           "scope": "file",
-          "id": "6cb673986e8e4e3e3182b124bf3f6b7d",
-          "enc": "U1ZMVAEBAAAI38ePs3SQ7FiauGoNuKIozmPzBTq0j1Nl84CJn1c5z2PK2dyWNpdcM22Cy/Jj7k/aMIhp+IEKWFCNrzKi"
+          "id": "7aaf98118df6617a578e172eb3b07d3b",
+          "enc": "U1ZMVAEBAAB9wVC1Fkym3jcMfoOxobINpfVOT8zKSDFA9htH/L7P7KvQ6NyAp92BmRdPFpadt0s3UodpR0k2ql7/4P0f"
         }
       },
       "state": {
@@ -355,7 +355,7 @@
     {
       "name": "note_on_stale",
       "op": {
-        "op_id": "desktop-90617",
+        "op_id": "desktop-83795",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -365,8 +365,8 @@
         "rev": 2,
         "payload": {
           "scope": "file",
-          "id": "104aecea4c4be200ebda09ba232fa0c4",
-          "enc": "U1ZMVAEBAADorgCNNNPVywWrXqP/tMsJN5OTYn9aTTou8XkLgfWd2SVDoET1bRntjAbEFoG56no96INL5x2FZwhLvIUC"
+          "id": "a0e22c576ba12569032ee9fa9c5fadba",
+          "enc": "U1ZMVAEBAAAV6UcY7lK+5wDcvkdrW+T6Xuqdmf+ynjFoqCJuxGQB/bnW6E4t+vglrDuevKo7KBmzuZEgvHOmIUkvSl3F"
         }
       },
       "state": {
@@ -381,7 +381,7 @@
     {
       "name": "tag_always_applies",
       "op": {
-        "op_id": "desktop-92478",
+        "op_id": "desktop-97510",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -407,7 +407,7 @@
     {
       "name": "emoji_always_applies",
       "op": {
-        "op_id": "desktop-63589",
+        "op_id": "desktop-27545",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -429,9 +429,33 @@
       "expected": "apply"
     },
     {
+      "name": "icon_always_applies",
+      "op": {
+        "op_id": "desktop-55886",
+        "client": "desktop",
+        "seq": 7,
+        "ts": 1,
+        "kind": "icon",
+        "path": "note.md",
+        "base_rev": 1,
+        "rev": 2,
+        "payload": {
+          "icon": "data:image/png;base64,AA=="
+        }
+      },
+      "state": {
+        "current_rev": 4,
+        "tombstone_rev": 0,
+        "target_exists": false,
+        "source_exists": true,
+        "source_rev": 0
+      },
+      "expected": "apply"
+    },
+    {
       "name": "learning_always_applies",
       "op": {
-        "op_id": "desktop-35071",
+        "op_id": "desktop-12248",
         "client": "desktop",
         "seq": 7,
         "ts": 1,
@@ -448,6 +472,36 @@
       },
       "state": {
         "current_rev": 5,
+        "tombstone_rev": 0,
+        "target_exists": false,
+        "source_exists": true,
+        "source_rev": 0
+      },
+      "expected": "apply"
+    },
+    {
+      "name": "rel_always_applies",
+      "op": {
+        "op_id": "desktop-98751",
+        "client": "desktop",
+        "seq": 7,
+        "ts": 1,
+        "kind": "rel",
+        "path": "note.md",
+        "base_rev": 1,
+        "rev": 2,
+        "payload": {
+          "relations": [
+            {
+              "label": "نوع",
+              "target": "",
+              "value": "تست"
+            }
+          ]
+        }
+      },
+      "state": {
+        "current_rev": 3,
         "tombstone_rev": 0,
         "target_exists": false,
         "source_exists": true,

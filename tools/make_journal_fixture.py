@@ -44,7 +44,9 @@ CASES = [
     ("note_on_stale", "note", 3, 0, False, True, 0, 1, False),
     ("tag_always_applies", "tag", 7, 0, False, True, 0, 1, False),
     ("emoji_always_applies", "emoji", 2, 0, False, True, 0, 0, False),
+    ("icon_always_applies", "icon", 4, 0, False, True, 0, 1, False),
     ("learning_always_applies", "learning", 5, 0, False, True, 0, 1, False),
+    ("rel_always_applies", "rel", 3, 0, False, True, 0, 1, False),
 ]
 
 
@@ -86,8 +88,12 @@ def _op_for(name: str, case: tuple) -> dict:
         payload = {"tags": ["کار"]}
     elif kind == "emoji":
         payload = {"emoji": "📌"}
+    elif kind == "icon":
+        payload = {"icon": "data:image/png;base64,AA=="}
     elif kind == "learning":
         payload = {"stage": 2, "due": 5, "started": 1, "seen": 4}
+    elif kind == "rel":
+        payload = {"relations": [{"label": "نوع", "target": "", "value": "تست"}]}
     # note payloads are sealed by the caller (it has the vault key)
     op = {
         "op_id": f"desktop-{abs(hash(name)) % 100000:05d}",
