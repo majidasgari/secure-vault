@@ -747,7 +747,12 @@ class VaultApplication(QObject):
             self._on_fingerprint_enable_finished(payload)
             return
         if payload.get("ok") and payload.get("key") is not None:
-            self._adopt_master_key(payload["key"])
+            try:
+                self._adopt_master_key(payload["key"])
+            except Exception as exc:  # noqa: BLE001 - a slot must never leave the UI stuck
+                LOG.exception("quick unlock failed unexpectedly")
+                if self.unlock_screen is not None:
+                    self.unlock_screen.set_fingerprint_busy(False, error_message(exc))
             return
         reason = str(payload.get("reason") or "error")
         # This result belongs to the scan that just finished, so any pending automatic
@@ -803,6 +808,8 @@ class VaultApplication(QObject):
 
         if self.session is None:
             if self._session_loader is None:
+                if self.unlock_screen is not None:
+                    self.unlock_screen.set_fingerprint_busy(False)
                 return False
             self.session = self._session_loader(self.home)
         try:
@@ -811,6 +818,11 @@ class VaultApplication(QObject):
             if self.unlock_screen is not None:
                 self.unlock_screen.set_fingerprint_busy(False, error_message(exc))
             LOG.warning("quick unlock refused: %s", exc.code)
+            return False
+        except Exception as exc:  # noqa: BLE001 - unexpected failures must release the UI
+            LOG.exception("quick unlock failed unexpectedly")
+            if self.unlock_screen is not None:
+                self.unlock_screen.set_fingerprint_busy(False, error_message(exc))
             return False
         finally:
             if isinstance(key, bytearray):

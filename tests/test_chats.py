@@ -506,6 +506,87 @@ class ChatSessionTest(unittest.TestCase):
         self.assertEqual(got["project"], "")
         self.assertEqual(self.session.search_chats("migration")["total"], 1)
 
+    def test_store_open_migrates_pre_project_chats_schema(self) -> None:
+        from vault.core.store import SecureStore
+
+        self.session.save_chat(
+            chat_id="legacy-open-1",
+            title="Legacy chat open",
+            source="claude",
+            messages=[{"role": "user", "content": "kept across reopen migration"}],
+        )
+        home = self.session.home
+        master_key = bytes(self.session._master_key)
+        runtime = self.session._runtime
+        conn = self.session.store._conn
+        assert conn is not None
+        old_fts_row = conn.execute(
+            "SELECT title, body, thinking, source, tags, chat_id FROM fts_chats "
+            "WHERE chat_id=?",
+            ("legacy-open-1",),
+        ).fetchone()
+        # Simulate an older store without `project` column on chats/fts_chats.
+        conn.execute("DROP TABLE fts_chats")
+        conn.execute("ALTER TABLE chats RENAME TO chats_new")
+        conn.execute(
+            "CREATE TABLE chats("
+            "chat_id TEXT PRIMARY KEY, title TEXT NOT NULL, chat_time INTEGER NOT NULL, "
+            "source TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', "
+            "tags_json TEXT NOT NULL DEFAULT '[]', messages_json TEXT NOT NULL, "
+            "message_count INTEGER NOT NULL DEFAULT 0, has_thinking INTEGER NOT NULL DEFAULT 0, "
+            "preview TEXT NOT NULL DEFAULT '', blob_id TEXT, "
+            "created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO chats SELECT chat_id, title, chat_time, source, model, tags_json, "
+            "messages_json, message_count, has_thinking, preview, blob_id, created_at, updated_at "
+            "FROM chats_new"
+        )
+        conn.execute("DROP TABLE chats_new")
+        conn.execute(
+            "CREATE VIRTUAL TABLE fts_chats USING fts5("
+            "title, body, thinking, source, tags, chat_id UNINDEXED, "
+            'tokenize="unicode61 remove_diacritics 2")'
+        )
+        if old_fts_row is not None:
+            conn.execute(
+                "INSERT INTO fts_chats(title, body, thinking, source, tags, chat_id) "
+                "VALUES(?,?,?,?,?,?)",
+                tuple(old_fts_row),
+            )
+        self.session.store.mark_dirty()
+        self.session.close()
+
+        reopened = SecureStore.open(home, master_key, runtime)
+        try:
+            conn = reopened._conn
+            assert conn is not None
+            chat_cols = {
+                str(r["name"]) for r in conn.execute("PRAGMA table_info(chats)").fetchall()
+            }
+            fts_cols = {
+                str(r["name"]) for r in conn.execute("PRAGMA table_info(fts_chats)").fetchall()
+            }
+            self.assertIn("project", chat_cols)
+            self.assertIn("project", fts_cols)
+            indexes = {
+                str(r["name"])
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index'"
+                ).fetchall()
+            }
+            self.assertIn("idx_chats_project", indexes)
+            got = reopened.get_chat("legacy-open-1")
+            self.assertIsNotNone(got)
+            assert got is not None
+            self.assertEqual(got["title"], "Legacy chat open")
+            self.assertEqual(got["project"], "")
+            results, total = reopened.search_chats("migration")
+            self.assertEqual(total, 1)
+            self.assertEqual(results[0]["id"], "legacy-open-1")
+        finally:
+            reopened.close()
+
 
 if __name__ == "__main__":
     unittest.main()

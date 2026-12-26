@@ -114,7 +114,6 @@ CREATE TABLE IF NOT EXISTS chats(
 );
 CREATE INDEX IF NOT EXISTS idx_chats_time ON chats(chat_time DESC);
 CREATE INDEX IF NOT EXISTS idx_chats_source ON chats(source);
-CREATE INDEX IF NOT EXISTS idx_chats_project ON chats(project);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_chats USING fts5(
   title, body, thinking, source, project, tags, chat_id UNINDEXED,
   tokenize="unicode61 remove_diacritics 2"
@@ -176,7 +175,7 @@ class SecureStore:
         cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(chats)").fetchall()}
         if cols and "project" not in cols:
             conn.execute("ALTER TABLE chats ADD COLUMN project TEXT NOT NULL DEFAULT ''")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_chats_project ON chats(project)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_chats_project ON chats(project)")
         fts_cols = {
             str(r["name"]) for r in conn.execute("PRAGMA table_info(fts_chats)").fetchall()
         }
