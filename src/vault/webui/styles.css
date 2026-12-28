@@ -19,6 +19,8 @@
   --sidebar: 300px;
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
   --shadow-pop: 0 16px 40px -8px rgba(0, 0, 0, 0.55);
+  --window-edge: #66696e;
+  --window-shadow: rgba(0, 0, 0, 0.42);
 }
 
 [data-theme="light"] {
@@ -37,6 +39,8 @@
   --ok: #16a34a;
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
   --shadow-pop: 0 16px 40px -8px rgba(15, 23, 42, 0.16);
+  --window-edge: #9c9ea3;
+  --window-shadow: rgba(15, 23, 42, 0.18);
 }
 
 /* Curated surface presets (dark & light) */
@@ -44,44 +48,60 @@
   --bg: #0c101b; --panel: #121829; --panel2: #192138;
   --border: rgba(148, 163, 218, 0.11); --border-strong: rgba(148, 163, 218, 0.20);
   --text: #e4e9f7; --muted: #8391b5; --note: #1a2340; --code: #080b14;
+  --window-edge: #626773;
+  --window-shadow: rgba(0, 0, 0, 0.42);
 }
 [data-theme="light"][data-preset="midnight"] {
   --bg: #f3f6fc; --panel: #fbfcff; --panel2: #e8eef9;
   --border: rgba(30, 58, 138, 0.09); --border-strong: rgba(30, 58, 138, 0.17);
   --text: #141c33; --muted: #5b698a; --note: #e6eeff; --code: #edf2fb;
+  --window-edge: #9a9fac;
+  --window-shadow: rgba(15, 23, 42, 0.18);
 }
 
 :root[data-preset="paper"] {
   --bg: #171513; --panel: #1f1c19; --panel2: #292521;
   --border: rgba(245, 236, 220, 0.09); --border-strong: rgba(245, 236, 220, 0.16);
   --text: #ece6dc; --muted: #9c9284; --note: #2d2822; --code: #12100e;
+  --window-edge: #6c6963;
+  --window-shadow: rgba(0, 0, 0, 0.42);
 }
 [data-theme="light"][data-preset="paper"] {
   --bg: #f7f4ee; --panel: #fdfbf7; --panel2: #efeae0;
   --border: rgba(68, 54, 38, 0.10); --border-strong: rgba(68, 54, 38, 0.18);
   --text: #241f19; --muted: #766c5e; --note: #ede6d8; --code: #f1ece2;
+  --window-edge: #a39f99;
+  --window-shadow: rgba(15, 23, 42, 0.18);
 }
 
 :root[data-preset="forest"] {
   --bg: #0f1614; --panel: #151f1c; --panel2: #1d2a26;
   --border: rgba(167, 214, 194, 0.10); --border-strong: rgba(167, 214, 194, 0.18);
   --text: #e3eee9; --muted: #849f94; --note: #1c2e27; --code: #0b110f;
+  --window-edge: #646c69;
+  --window-shadow: rgba(0, 0, 0, 0.42);
 }
 [data-theme="light"][data-preset="forest"] {
   --bg: #f3f7f5; --panel: #fafdfc; --panel2: #e7f0ec;
   --border: rgba(20, 66, 50, 0.09); --border-strong: rgba(20, 66, 50, 0.17);
   --text: #14241e; --muted: #587267; --note: #e3f0ea; --code: #ebf3ef;
+  --window-edge: #9aa39f;
+  --window-shadow: rgba(15, 23, 42, 0.18);
 }
 
 :root[data-preset="nord"] {
   --bg: #242933; --panel: #2b313e; --panel2: #343c4c;
   --border: rgba(216, 222, 233, 0.10); --border-strong: rgba(216, 222, 233, 0.18);
   --text: #e5e9f0; --muted: #93a0b8; --note: #364054; --code: #1f242e;
+  --window-edge: #71767f;
+  --window-shadow: rgba(0, 0, 0, 0.42);
 }
 [data-theme="light"][data-preset="nord"] {
   --bg: #f0f3f8; --panel: #f9fafc; --panel2: #e5eaf3;
   --border: rgba(46, 52, 64, 0.09); --border-strong: rgba(46, 52, 64, 0.17);
   --text: #232834; --muted: #5c677d; --note: #e4eaf6; --code: #eaeff7;
+  --window-edge: #9ea2aa;
+  --window-shadow: rgba(15, 23, 42, 0.18);
 }
 
 /* Accent colors */
@@ -3008,14 +3028,17 @@ button.primary.danger { background: var(--panel2); }
     border-radius: var(--window-radius, 12px);
     overflow: hidden;
   }
-  /* A frameless window on a light desktop has no edge at all: one hairline ring above every
-     layer (pointer-transparent, so nothing below it stops working). */
+  /* A frameless window on any desktop needs a real edge: one 1px ring in --window-edge
+     (a token picked to hold >= 2:1 contrast against the page) plus a soft inner shadow so
+     the window reads as a surface even over another light window. Pointer-transparent, so
+     nothing below it stops working. */
   html.frameless body::after {
     content: ""; position: fixed; inset: 0; z-index: 9999; pointer-events: none;
-    border: 1px solid var(--border); border-radius: var(--window-radius, 12px);
+    border: 1px solid var(--window-edge); border-radius: var(--window-radius, 12px);
+    box-shadow: inset 0 0 20px var(--window-shadow);
   }
-  /* Maximized: the window is the screen, so neither the radius nor the ring belongs there. */
-  html.frameless.maximized body::after { border: 0; }
+  /* Maximized: the window is the screen, so neither the radius, the ring nor the shadow belongs there. */
+  html.frameless.maximized body::after { border: 0; box-shadow: none; }
   html.frameless #win-controls {
     display: flex; align-items: center; gap: 2px;
     margin-inline-start: 6px; padding-inline-start: 8px; border-inline-start: 1px solid var(--border);
