@@ -6,23 +6,30 @@ browser cannot reach ``/data`` or ``/run/user/…`` at all), so the bridge owns 
 ``runtime_dir()/browser.token`` (mode ``0600``), handed out only by the loopback ``claim`` flow.
 
 What the token buys is deliberately small. The ``browser`` role's method table in
-:mod:`vault.api.service` holds five methods — ``vault.browser_status``, ``vault.browser_match``,
-``vault.browser_reveal``, ``vault.browser_save_check`` and ``vault.browser_save`` — so a browser
-(or anything else holding this token) can never call ``vault.read_file``, ``vault.write_file`` or
-any other command, and every path it *can* name has to live under the credential root. Matching
-answers metadata only; a reveal returns the fields of **one already-matched entry** and is always
-audited (one access-log row with ``source="browser"`` plus one activity event, so the tray shows
-it).
+:mod:`vault.api.service` holds nine methods — ``vault.browser_status``, ``vault.browser_match``,
+``vault.browser_reveal``, ``vault.browser_cards``, ``vault.browser_reveal_card``,
+``vault.browser_save_check``, ``vault.browser_save``, ``vault.browser_folders`` and
+``vault.browser_note_save`` — so a browser (or anything else holding this token) can never call
+``vault.read_file``, ``vault.write_file`` or any other command, and every credential path it
+*can* name has to live under the credential root. Matching answers metadata only; a reveal
+returns the fields of **one already-matched entry** and is always audited (one access-log row
+with ``source="browser"`` plus one activity event, so the tray shows it).
 
-Saving is the one write this bridge owns, and it is as small as the read: the add-on may propose
-a credential it just watched the user type (host, user name, password, page title — never a path
-of its own choosing) and the vault decides what that means. ``save_check`` only reports the
-verdict — ``new`` (no entry for this host + user name), ``changed`` (that user name holds another
-password) or ``same`` — so a *successful login with the stored password* writes nothing at all.
+Credential saving is one write this bridge owns, and it is as small as the read: the add-on may
+propose a credential it just watched the user type (host, user name, password, page title — never
+a path of its own choosing) and the vault decides what that means. ``save_check`` only reports
+the verdict — ``new`` (no entry for this host + user name), ``changed`` (that user name holds
+another password) or ``same`` — so a *successful login with the stored password* writes nothing
+at all.
 ``save`` then either rewrites the ``گذرواژه`` line of exactly that one entry (leaving every other
 line, including the notes, untouched) or creates a new ``secretfile`` in the browser category.
 Both are refused while the vault is locked, while the bridge or the saving switch is off, past a
 per-minute limit, and for a value a line-based body cannot hold.
+
+The quick-note surface is the bridge's other write: ``folders`` lists the ordinary folders (the
+credential tree is left out) and ``note_save`` creates one ``normal`` note in an existing folder
+the user picked — it never creates a folder, refuses a vault whose default sensitivity is not
+``normal``, and is capped by ``NOTE_RATE``.
 
 The bridge never logs a password and never returns one to a caller that did not name the entry.
 """
@@ -35,9 +42,10 @@ import os
 import secrets
 import threading
 import time
+import unicodedata
 from collections import deque
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .. import __version__
 from ..config import runtime_dir as default_runtime_dir
@@ -59,7 +67,7 @@ from ..core.credentials import (
     storable,
 )
 from ..core.security import SOURCE_BROWSER
-from ..errors import BadRequest, PermissionDenied, VaultLocked
+from ..errors import BadRequest, PermissionDenied, VaultError, VaultLocked
 from ..util import atomic_write_bytes, normalize_vault_path, now_ms
 
 LOG = logging.getLogger(__name__)
@@ -76,6 +84,22 @@ CHECKS_PER_MINUTE = 30
 
 #: Saves allowed per rolling minute — writing to the vault is the most consequential call here.
 SAVES_PER_MINUTE = 12
+
+#: Quick-note writes allowed per rolling minute (the picker is for a human, not a bulk importer).
+class _NoteRate(NamedTuple):
+    """Rolling-window budget for quick-note writes (``limit`` calls per ``window`` seconds)."""
+
+    limit: int
+    window: float
+
+
+NOTE_RATE = _NoteRate(limit=30, window=60.0)
+
+#: Longest quick note the bridge accepts (characters, not bytes).
+NOTE_MAX_CHARS = 200_000
+
+#: Longest quick-note title used for the file name and its one-line note.
+_NOTE_TITLE_MAX = 120
 
 #: Default and maximum number of candidates a match call returns.
 DEFAULT_LIMIT = 25
@@ -100,7 +124,7 @@ FILE_NOTE = (
 
 
 class BrowserBridge:
-    """Owns the browser token, the credential index and the two credential commands."""
+    """Owns the browser token, the credential index and the bridge's narrow commands."""
 
     def __init__(
         self,
@@ -112,6 +136,7 @@ class BrowserBridge:
         reveal_limit: int = REVEALS_PER_MINUTE,
         check_limit: int = CHECKS_PER_MINUTE,
         save_limit: int = SAVES_PER_MINUTE,
+        note_limit: int = NOTE_RATE.limit,
         clock: Any = time.monotonic,
     ) -> None:
         """Bind the bridge to ``service``; nothing is created until :meth:`start`."""
@@ -125,10 +150,12 @@ class BrowserBridge:
         self.reveal_limit = max(1, int(reveal_limit))
         self.check_limit = max(1, int(check_limit))
         self.save_limit = max(1, int(save_limit))
+        self.note_limit = max(1, int(note_limit))
         self._clock = clock
         self._reveals: deque[float] = deque()
         self._checks: deque[float] = deque()
         self._saves: deque[float] = deque()
+        self._notes: deque[float] = deque()
         self._lock = threading.RLock()
         self._started = False
         self.started_ms = 0
@@ -196,15 +223,28 @@ class BrowserBridge:
             raise PermissionDenied("browser_save_disabled")
 
     # ---------------------------------------------------------------- rate limiting
-    def _note(self, bucket: deque[float], limit: int, code: str) -> None:
+    def _note(
+        self,
+        bucket: deque[float],
+        limit: int,
+        code: str,
+        window: float = 60.0,
+    ) -> None:
         """Record one call in ``bucket`` and refuse it when the rolling limit is exhausted."""
+        window = float(window)
         with self._lock:
             stamp = self._clock()
-            while bucket and stamp - bucket[0] > 60.0:
+            while bucket and stamp - bucket[0] > window:
                 bucket.popleft()
             if len(bucket) >= limit:
                 raise PermissionDenied(
-                    code, details={"limit": limit, "window_seconds": 60}
+                    code,
+                    details={
+                        "limit": limit,
+                        "window_seconds": (
+                            int(window) if window.is_integer() else window
+                        ),
+                    },
                 )
             bucket.append(stamp)
 
@@ -219,6 +259,12 @@ class BrowserBridge:
     def _note_save(self) -> None:
         """Record one save and refuse the call when the rolling limit is exhausted."""
         self._note(self._saves, self.save_limit, "too_many_saves")
+
+    def _note_quick(self) -> None:
+        """Record one quick note and refuse the call when the rolling limit is exhausted."""
+        self._note(
+            self._notes, self.note_limit, "too_many_notes", NOTE_RATE.window
+        )
 
     def _recent(self, bucket: deque[float]) -> int:
         """Return how many calls of ``bucket`` happened in the last rolling minute."""
@@ -235,6 +281,10 @@ class BrowserBridge:
     def saves_last_minute(self) -> int:
         """Return how many saves happened in the last rolling minute."""
         return self._recent(self._saves)
+
+    def _notes_last_minute(self) -> int:
+        """Return how many quick notes were written in the last rolling minute."""
+        return self._recent(self._notes)
 
     # ---------------------------------------------------------------------- status
     def status(self) -> dict[str, Any]:
@@ -669,6 +719,182 @@ class BrowserBridge:
             "/" + logical, FILE_NOTE.format(host=page), source=SOURCE_BROWSER
         )
 
+    # ------------------------------------------------------------------ quick notes
+    def folders(self) -> dict[str, Any]:
+        """Return the folders a quick note may be filed into (metadata only).
+
+        The credential tree is left out on purpose: its folders are the password manager's
+        private layout, not a place a page's quick-note picker offers. The result carries only
+        paths and names — never any file content.
+
+        Raises:
+            PermissionDenied: autofill is switched off.
+            VaultLocked: the vault is locked.
+        """
+        self._require_usable()
+        folders: list[dict[str, str]] = []
+        for row in self.session.index.walk("/"):
+            if not int(row.get("is_dir", 0)):
+                continue
+            logical = str(row.get("logical_path") or "").strip("/")
+            if not logical or self._in_credential_tree(logical):
+                continue
+            path = "/" + logical
+            folders.append({"path": path, "name": path.rsplit("/", 1)[-1]})
+        folders.sort(key=lambda item: item["path"])
+        return {"folders": folders, "root": "/"}
+
+    def note_save(
+        self,
+        folder: str,
+        title: str,
+        content: str,
+        learning: bool = False,
+    ) -> dict[str, Any]:
+        """Store one quick note as a fresh ``normal`` file in the folder the user picked.
+
+        The folder must already exist (this call never creates one) and must not be inside the
+        credential tree. A mandatory one-line file note is attached and, when asked, the note
+        joins the learning cycle. Both annotations are best effort once the file itself is
+        written: a rule/permission refusal there is recorded as an event, never by losing the
+        note. A real storage error still propagates after being logged.
+
+        Raises:
+            PermissionDenied: saving is off, the folder is in the credential tree, or too many
+                notes were written in the last minute.
+            VaultLocked: the vault is locked.
+            BadRequest: the folder is missing/not a directory, the title is unusable, the
+                content is empty or too long, or ``learning`` is not a boolean.
+        """
+        self._require_saving()
+        logical_folder = self._note_folder(folder)
+        clean_title = self._note_title(title)
+        if not isinstance(content, str) or not content:
+            raise BadRequest("note_empty")
+        if len(content) > NOTE_MAX_CHARS:
+            raise BadRequest("note_too_long", details={"limit": NOTE_MAX_CHARS})
+        if not isinstance(learning, bool):
+            raise BadRequest("invalid_field", details={"field": "learning"})
+        default_level = self.session.meta.settings.get("default_sensitivity", "normal")
+        if default_level != "normal":
+            raise BadRequest(
+                "note_requires_normal_default",
+                details={"default": default_level},
+            )
+        self._note_quick()
+        logical = normalize_vault_path(
+            self._note_free_path(logical_folder, clean_title)
+        )
+        path = "/" + logical
+        learning_state = False
+        learning_error: str | None = None
+        # The file write, its note and the learning row are internal details of one audited
+        # call: keep their paths (which contain the title) out of the activity feed.
+        with quiet_scan(self.session):
+            self.session.write_file(
+                logical,
+                content.encode("utf-8"),
+                source=SOURCE_BROWSER,
+                create_parents=False,
+                sensitivity="normal",
+            )
+            try:
+                self.session.set_file_note(
+                    path, f"یادداشت سریع — {clean_title}", source=SOURCE_BROWSER
+                )
+            except VaultError as exc:
+                self._note_failure("set_file_note", logical_folder, exc)
+            except Exception:
+                LOG.exception("quick note: set_file_note failed for %s", logical_folder)
+                raise
+            if learning:
+                try:
+                    self.session.learning_start(path, source=SOURCE_BROWSER)
+                    learning_state = True
+                except VaultError as exc:
+                    self._note_failure("learning_start", logical_folder, exc)
+                    learning_error = exc.code
+                except Exception:
+                    LOG.exception(
+                        "quick note: learning_start failed for %s", logical_folder
+                    )
+                    raise
+        result: dict[str, Any] = {
+            "path": path,
+            "created": True,
+            "learning": learning_state,
+        }
+        if learning_error is not None:
+            result["learning_error"] = learning_error
+        return result
+
+    def _note_folder(self, folder: Any) -> str:
+        """Validate the absolute folder path a quick note is filed into (logical form)."""
+        if not isinstance(folder, str) or not folder.startswith("/"):
+            raise BadRequest("folder_not_found", details={"folder": folder})
+        if folder != "/":
+            parts = folder[1:].split("/")
+            if any(part in ("", ".", "..") for part in parts):
+                raise BadRequest("folder_not_found", details={"folder": folder})
+            if any(ord(ch) < 32 or ch == "\\" for ch in folder):
+                raise BadRequest("folder_not_found", details={"folder": folder})
+        try:
+            logical = normalize_vault_path(folder)
+        except VaultError:
+            raise BadRequest("folder_not_found", details={"folder": folder}) from None
+        if self._in_credential_tree(logical):
+            raise PermissionDenied(
+                "note_in_credential_tree", details={"folder": folder}
+            )
+        if logical != "/":
+            row = self.session.index.get_file(logical)
+            if row is None or not int(row.get("is_dir", 0)):
+                raise BadRequest("folder_not_found", details={"folder": folder})
+        return logical
+
+    @staticmethod
+    def _note_title(title: Any) -> str:
+        """Return the title as a safe file stem, or refuse a blank/unusable one."""
+        if not isinstance(title, str):
+            raise BadRequest("note_title_invalid")
+        text = unicodedata.normalize("NFC", title).strip()
+        if not text:
+            raise BadRequest("note_title_invalid")
+        # A title becomes a file name: drop path separators and control characters rather than
+        # letting them build a path (and a title of only separators is not a title at all).
+        text = "".join(
+            ch for ch in text if ch not in "/\\" and ord(ch) >= 32
+        ).strip()
+        if not text or len(text) > _NOTE_TITLE_MAX:
+            raise BadRequest("note_title_invalid", details={"limit": _NOTE_TITLE_MAX})
+        return text
+
+    def _note_free_path(self, folder: str, title: str) -> str:
+        """Return the logical path a new quick note gets inside ``folder``."""
+        base = "" if folder == "/" else folder
+        index = 0
+        while index < 200:                    # a title cannot make the vault spin forever
+            name = f"{title}.md" if not index else f"{title} ({index + 1}).md"
+            logical = f"{base}/{name}" if base else name
+            if self.session.index.get_file(logical) is None:
+                return logical
+            index += 1
+        raise BadRequest("too_many_entries", details={"path": "/" + base})
+
+    def _note_failure(self, tool: str, folder: str, exc: VaultError) -> None:
+        """Record a refused optional note annotation without losing the saved note."""
+        LOG.warning("quick note: %s refused for %s: %s", tool, folder, exc.code)
+        try:
+            self.session._emit_activity(
+                kind="write",
+                tool=tool,
+                path=folder,
+                sensitivity=None,
+                outcome="error",
+            )
+        except Exception:  # noqa: BLE001 - an event must never undo a saved note
+            pass
+
     # ---------------------------------------------------------------------- helper
     @staticmethod
     def _in_root(logical: str) -> bool:
@@ -676,6 +902,14 @@ class BrowserBridge:
         if logical == CREDENTIAL_ROOT:
             return False                      # the root itself is a folder, never an entry
         return logical.startswith(CREDENTIAL_ROOT + "/")
+
+    @staticmethod
+    def _in_credential_tree(logical: str) -> bool:
+        """Return True for the credential root itself and any folder beneath it."""
+        path = logical.strip("/")
+        if not path:
+            return False
+        return path == CREDENTIAL_ROOT or path.startswith(CREDENTIAL_ROOT + "/")
 
     def entries(self, *, force: bool = False) -> list[Any]:
         """Return the credential index entries, rebuilding it when stale (internal/testing)."""
@@ -686,6 +920,8 @@ class BrowserBridge:
 __all__ = [
     "BrowserBridge",
     "CHECKS_PER_MINUTE",
+    "NOTE_MAX_CHARS",
+    "NOTE_RATE",
     "REVEALS_PER_MINUTE",
     "SAVES_PER_MINUTE",
     "TOKEN_FILENAME",

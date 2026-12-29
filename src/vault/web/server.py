@@ -57,6 +57,8 @@ def _bridge_route(method: str, path: str) -> bool:
     """
     if path.startswith("/api/autofill/"):
         return True
+    if path.startswith("/api/notes/"):
+        return True
     if method in ("GET", "HEAD") and path == "/api/i18n":
         return True
     return method == "POST" and path == "/api/session/claim"
@@ -195,6 +197,12 @@ class _Handler(BaseHTTPRequestHandler):
                     return
                 self._route_autofill(method, path)
                 return
+            if path.startswith("/api/notes/"):
+                # Quick notes are part of the browser bridge too, not the web UI's surface.
+                if not self._authorized_browser():
+                    return
+                self._route_notes(method, path)
+                return
             if path.startswith("/api/"):
                 if not self._authorized():
                     return
@@ -292,11 +300,11 @@ class _Handler(BaseHTTPRequestHandler):
         return False
 
     def _authorized_browser(self) -> bool:
-        """Require the browser-autofill token for ``/api/autofill/*``.
+        """Require the browser token for ``/api/autofill/*`` and ``/api/notes/*``.
 
         The web token is deliberately *not* accepted here and the browser token is not accepted
         anywhere else: the two secrets stay separate, so a compromised browser profile can only
-        reach the three credential methods behind the token it holds.
+        reach the narrow bridge methods behind the token it holds.
         """
         bridge = getattr(self.server.web, "browser", None)
         token = self.headers.get("X-Vault-Token")
@@ -364,6 +372,31 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(api.autofill_save_check(self._read_json()))
             else:
                 self._send(api.autofill_save(self._read_json()))
+            return
+        self._send_json(404, {"error": {"code": "NOT_FOUND", "message": "not_found"}})
+
+    def _route_notes(self, method: str, path: str) -> None:
+        """Route one authenticated ``/api/notes/*`` request (loopback only)."""
+        api = self.server.web.api
+        if not is_loopback(str(self.client_address[0])):
+            api.log_bad_browser_token(path, code="FORBIDDEN")
+            self._send_json(
+                403,
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "FORBIDDEN",
+                        "message": "loopback_only",
+                        "details": {},
+                    },
+                },
+            )
+            return
+        if method in ("GET", "HEAD") and path == "/api/notes/folders":
+            self._send(api.notes_folders())
+            return
+        if method == "POST" and path == "/api/notes/save":
+            self._send(api.notes_save(self._read_json()))
             return
         self._send_json(404, {"error": {"code": "NOT_FOUND", "message": "not_found"}})
 
@@ -540,9 +573,9 @@ class WebServer:
         """Create the server; nothing is bound until :meth:`start`.
 
         ``bridge_only`` starts the listener the browser add-on needs without the web UI: no
-        token file, no page, no ``/api/*`` — only ``/api/autofill/*`` and the browser claim.
-        The desktop shell hosts the page in-process and still needs this, because a web
-        extension can reach nothing but loopback HTTP.
+        token file, no page, no ``/api/*`` — only ``/api/autofill/*``, ``/api/notes/*`` and the
+        browser claim. The desktop shell hosts the page in-process and still needs this, because
+        a web extension can reach nothing but loopback HTTP.
         """
         self.service = service
         self.host = host
@@ -551,8 +584,8 @@ class WebServer:
         self.auth = TokenAuth(runtime_dir=runtime_dir, token=token)
         self.events = EventBus()
         self.throttle = throttle if throttle is not None else LoginThrottle()
-        #: The browser-autofill bridge: its own token and exactly three narrow methods
-        #: (``api/browser.py``). The add-on reaches it over this same loopback listener.
+        #: The browser bridge: its own token and a narrow method table (``api/browser.py``).
+        #: The add-on reaches it over this same loopback listener.
         self.browser = BrowserBridge(service, runtime_dir=runtime_dir)
         attach = getattr(service, "attach_browser", None)
         if callable(attach):

@@ -16,12 +16,17 @@ from __future__ import annotations
 
 import http.client
 import json
+import queue
 import re
 import socket
+import sqlite3
+import unicodedata
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import assert_private_mode, tmp_vault
+from vault.api import browser as browser_module
 from vault.api.browser import BrowserBridge
 from vault.api.service import Service
 from vault.core import credentials as creds
@@ -965,6 +970,596 @@ class SaveLoopbackTest(unittest.TestCase):
             if row["tool"] == "/api/autofill/save" and row["outcome"] == "deny"
         ]
         self.assertTrue(denied, "the refusal must be in the access log")
+
+
+class NotesTest(unittest.TestCase):
+    """The quick-note surface: folder picker, save, learning and the audit trail."""
+
+    def setUp(self) -> None:
+        self.session = tmp_vault()
+        self.session.set_semantic_provider(semantics.StubProvider())
+        self.session.mkdir("تحقیقات", source="ui")
+        self.session.mkdir("تحقیقات/ترجمه", source="ui")
+        self.session.mkdir("یادداشت‌ها", source="ui")
+        seed(self.session, "/رمزها/برنامه‌نویسی/github.com/GitHub.md", GITHUB_BODY)
+        self.service = Service(self.session)
+        self.activity: list[dict] = []
+        self.session.on_activity = self.activity.append
+        self.server = WebServer(
+            self.service,
+            host="127.0.0.1",
+            port=0,
+            runtime_dir=self.session._runtime,
+            keepalive=1.0,
+        )
+        self.server.start()
+        self.port = self.server.port
+        self.web_token = self.server.token
+        self.browser_token = self.server.browser.token
+
+    def tearDown(self) -> None:
+        self.server.stop()
+        self.session.close()
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        token: str | None = None,
+        body: dict | None = None,
+    ) -> tuple[int, dict]:
+        """Perform one request and return ``(status, parsed_json)``."""
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5.0)
+        send = {"Content-Type": "application/json"}
+        if token is not None:
+            send["X-Vault-Token"] = token
+        payload = json.dumps(body).encode("utf-8") if body is not None else None
+        try:
+            connection.request(method, path, body=payload, headers=send)
+            response = connection.getresponse()
+            raw = response.read()
+            return response.status, json.loads(raw.decode("utf-8") or "{}")
+        finally:
+            connection.close()
+
+    def save_note(self, **fields: object) -> tuple[int, dict]:
+        """POST one quick note with sensible defaults for any field left out."""
+        body: dict = {
+            "folder": "/تحقیقات/ترجمه",
+            "title": "یادداشت",
+            "content": "متن یادداشت",
+        }
+        body.update(fields)
+        return self.request(
+            "POST", "/api/notes/save", token=self.browser_token, body=body
+        )
+
+    def learning_row(self, path: str) -> dict | None:
+        """Read the ``learning`` row that belongs to ``path`` straight from meta.sqlite."""
+        connection = sqlite3.connect(self.session.home / "meta.sqlite")
+        try:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute(
+                "SELECT l.* FROM learning l JOIN files f ON f.id=l.file_id "
+                "WHERE f.logical_path=?",
+                (path.lstrip("/"),),
+            ).fetchone()
+            return dict(row) if row is not None else None
+        finally:
+            connection.close()
+
+    # -------------------------------------------------------------------- folders
+    def test_folders_returns_only_non_credential_folders(self) -> None:
+        """Every folder is listed with path/name; the credential tree is left out."""
+        status, payload = self.request(
+            "GET", "/api/notes/folders", token=self.web_token
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(payload["error"]["code"], "UNAUTHORIZED")
+
+        status, payload = self.request(
+            "GET", "/api/notes/folders", token=self.browser_token
+        )
+        self.assertEqual(status, 200)
+        result = payload["result"]
+        self.assertEqual(result["root"], "/")
+        folders = result["folders"]
+        paths = [item["path"] for item in folders]
+        self.assertIn("/تحقیقات", paths)
+        self.assertIn("/تحقیقات/ترجمه", paths)
+        self.assertIn("/یادداشت‌ها", paths)
+        self.assertEqual(paths, sorted(paths))
+        by_path = {item["path"]: item["name"] for item in folders}
+        self.assertEqual(by_path["/تحقیقات/ترجمه"], "ترجمه")
+        self.assertTrue(all(set(item) == {"path", "name"} for item in folders))
+        self.assertFalse(
+            any(path == "/رمزها" or path.startswith("/رمزها/") for path in paths)
+        )
+        self.assertNotIn(GITHUB_BODY, json.dumps(result, ensure_ascii=False))
+        rows = [
+            row
+            for row in self.session.access_log(limit=100)
+            if row["tool"] == "vault.browser_folders"
+        ]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["outcome"], "allow")
+        self.assertEqual(rows[0]["source"], "browser")
+
+    # ---------------------------------------------------------------------- save
+    def test_note_save_creates_the_file_in_the_chosen_folder(self) -> None:
+        """The content is stored byte-for-byte at ``normal``, with the mandatory file note."""
+        content = "  # یادداشت\n\nمتن دقیق — خط دوم\n\tفاصله‌ها و خطوط حفظ می‌شوند  \n"
+        status, payload = self.request(
+            "POST",
+            "/api/notes/save",
+            token=self.browser_token,
+            body={
+                "folder": "/تحقیقات/ترجمه",
+                "title": "ترجمهٔ فصل",
+                "content": content,
+                "learning": False,
+                "unknown_field": "ignored",
+            },
+        )
+        self.assertEqual(status, 200)
+        result = payload["result"]
+        expected = "/تحقیقات/ترجمه/ترجمهٔ فصل.md"
+        self.assertEqual(result["path"], expected)
+        self.assertTrue(result["created"])
+        self.assertFalse(result["learning"])
+        self.assertNotIn("learning_error", result)
+        self.assertEqual(
+            self.session.read_file(expected, source="ui"), content.encode("utf-8")
+        )
+        row = self.session.index.require_file(expected.lstrip("/"))
+        self.assertEqual(row["sensitivity"], "normal")
+        self.assertEqual(
+            self.session.file_note(expected), "یادداشت سریع — ترجمهٔ فصل"
+        )
+        self.assertIsNone(self.learning_row(expected))
+
+    def test_an_nfd_title_is_stored_and_returned_under_the_same_nfc_path(self) -> None:
+        """Normalising the title keeps ``result["path"]`` byte-for-byte the stored path."""
+        title = unicodedata.normalize("NFD", "آزمایش")
+        status, payload = self.save_note(
+            folder="/تحقیقات", title=title, content="متن آزمایش"
+        )
+        self.assertEqual(status, 200)
+        result = payload["result"]
+        expected = "/تحقیقات/" + unicodedata.normalize("NFC", "آزمایش") + ".md"
+        self.assertEqual(result["path"], expected)
+        self.assertEqual(
+            self.session.read_file(result["path"], source="ui"),
+            "متن آزمایش".encode("utf-8"),
+        )
+        row = self.session.index.get_file(result["path"].lstrip("/"))
+        self.assertIsNotNone(row)
+        self.assertEqual("/" + row["logical_path"], result["path"])
+
+    def test_note_save_needs_a_normal_vault_default(self) -> None:
+        """A vault whose default level is not ``normal`` refuses the note before writing."""
+        settings = self.session.meta.settings
+        settings["default_sensitivity"] = "secret"
+        self.session.meta.save()
+        status, payload = self.save_note(
+            folder="/تحقیقات", title="نباید نوشته شود", content="متن"
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"]["code"], "BAD_REQUEST")
+        self.assertEqual(
+            payload["error"]["message"], "note_requires_normal_default"
+        )
+        self.assertEqual(payload["error"]["details"]["default"], "secret")
+        self.assertIsNone(
+            self.session.index.get_file("تحقیقات/نباید نوشته شود.md")
+        )
+
+    def test_learning_true_records_the_row_and_answers_true(self) -> None:
+        """``learning: true`` puts the new note into the learning table."""
+        status, payload = self.request(
+            "POST",
+            "/api/notes/save",
+            token=self.browser_token,
+            body={
+                "folder": "/تحقیقات",
+                "title": "کارت مرور",
+                "content": "پرسش و پاسخ",
+                "learning": True,
+            },
+        )
+        self.assertEqual(status, 200)
+        result = payload["result"]
+        self.assertTrue(result["learning"])
+        self.assertNotIn("learning_error", result)
+        row = self.learning_row(result["path"])
+        self.assertIsNotNone(row)
+        self.assertGreater(int(row["due"]), 0)
+
+    def test_a_duplicate_title_gets_a_numbered_file(self) -> None:
+        """A second note with the same title lands beside the first, which stays intact."""
+        status, payload = self.save_note(title="تکرار", content="متن اول")
+        self.assertEqual(status, 200)
+        first = payload["result"]["path"]
+        status, payload = self.save_note(title="تکرار", content="متن دوم")
+        self.assertEqual(status, 200)
+        second = payload["result"]["path"]
+        self.assertEqual(second, "/تحقیقات/ترجمه/تکرار (2).md")
+        self.assertEqual(
+            self.session.read_file(first, source="ui").decode("utf-8"), "متن اول"
+        )
+        self.assertEqual(
+            self.session.read_file(second, source="ui").decode("utf-8"), "متن دوم"
+        )
+
+    def test_note_save_at_the_vault_root_is_allowed(self) -> None:
+        """The root is a valid folder and the file lands at ``/<title>.md``."""
+        status, payload = self.save_note(folder="/", title="در ریشه")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["result"]["path"], "/در ریشه.md")
+        self.assertTrue(
+            self.session.read_file("/در ریشه.md", source="ui")
+        )
+
+    def test_note_save_rejects_bad_inputs(self) -> None:
+        """Missing/credential folders, unusable titles, empty/too-long text and bad types."""
+        too_long = "x" * (200_000 + 1)
+        cases = [
+            ("missing folder", {"folder": "/ناموجود"}, 400, "BAD_REQUEST", "folder_not_found"),
+            ("relative folder", {"folder": "تحقیقات"}, 400, "BAD_REQUEST", "folder_not_found"),
+            ("dotdot folder", {"folder": "/تحقیقات/../تحقیقات"}, 400, "BAD_REQUEST", "folder_not_found"),
+            ("empty segment", {"folder": "/تحقیقات//ترجمه"}, 400, "BAD_REQUEST", "folder_not_found"),
+            ("dot segment", {"folder": "/تحقیقات/./ترجمه"}, 400, "BAD_REQUEST", "folder_not_found"),
+            ("credential root", {"folder": "/رمزها"}, 403, "PERMISSION_DENIED", "note_in_credential_tree"),
+            (
+                "credential child",
+                {"folder": "/رمزها/برنامه‌نویسی"},
+                403,
+                "PERMISSION_DENIED",
+                "note_in_credential_tree",
+            ),
+            ("empty title", {"title": ""}, 400, "BAD_REQUEST", "note_title_invalid"),
+            ("blank title", {"title": "   "}, 400, "BAD_REQUEST", "note_title_invalid"),
+            ("slash title", {"title": "/"}, 400, "BAD_REQUEST", "note_title_invalid"),
+            ("backslash title", {"title": "\\"}, 400, "BAD_REQUEST", "note_title_invalid"),
+            ("long title", {"title": "a" * 121}, 400, "BAD_REQUEST", "note_title_invalid"),
+            ("empty content", {"content": ""}, 400, "BAD_REQUEST", "note_empty"),
+            ("long content", {"content": too_long}, 400, "BAD_REQUEST", "note_too_long"),
+            ("non-bool learning", {"learning": "yes"}, 400, "BAD_REQUEST", "invalid_field"),
+            ("non-string content", {"content": 7}, 400, "BAD_REQUEST", "note_empty"),
+        ]
+        for name, override, expected_status, expected_code, expected_message in cases:
+            with self.subTest(case=name):
+                status, payload = self.save_note(**override)
+                self.assertEqual(status, expected_status)
+                self.assertEqual(payload["error"]["code"], expected_code)
+                self.assertEqual(payload["error"]["message"], expected_message)
+
+    def test_a_missing_folder_is_not_created(self) -> None:
+        """``folder_not_found`` refuses the note without creating the folder on the way."""
+        def folders() -> list[dict]:
+            status, payload = self.request(
+                "GET", "/api/notes/folders", token=self.browser_token
+            )
+            self.assertEqual(status, 200)
+            return payload["result"]["folders"]
+
+        before = folders()
+        status, payload = self.save_note(folder="/تازه/هنوزنه")
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"]["message"], "folder_not_found")
+        self.assertEqual(folders(), before)
+        self.assertIsNone(self.session.index.get_file("تازه"))
+
+    # --------------------------------------------------------------- rate limit
+    def test_the_note_rate_limit_stops_a_runaway_caller(self) -> None:
+        """A page cannot create quick notes without bound in one minute."""
+        bridge = BrowserBridge(
+            self.service, runtime_dir=self.session._runtime, note_limit=2
+        )
+        self.service.attach_browser(bridge)
+        bridge.note_save("/تحقیقات", "یکی", "متن")
+        bridge.note_save("/تحقیقات", "دو", "متن")
+        with self.assertRaises(PermissionDenied) as ctx:
+            bridge.note_save("/تحقیقات", "سه", "متن")
+        self.assertEqual(ctx.exception.message, "too_many_notes")
+        self.assertEqual(bridge._notes_last_minute(), 2)
+
+    def test_the_note_limit_honours_the_configured_window(self) -> None:
+        """``NOTE_RATE.window`` is the window the quick-note limiter actually prunes with."""
+        now = [100.0]
+        bridge = BrowserBridge(
+            self.service,
+            runtime_dir=self.session._runtime,
+            note_limit=2,
+            clock=lambda: now[0],
+        )
+        self.service.attach_browser(bridge)
+        with mock.patch.object(
+            browser_module,
+            "NOTE_RATE",
+            browser_module.NOTE_RATE._replace(window=5.0),
+        ):
+            bridge.note_save("/تحقیقات", "اول", "متن")
+            bridge.note_save("/تحقیقات", "دوم", "متن")
+            with self.assertRaises(PermissionDenied) as ctx:
+                bridge.note_save("/تحقیقات", "سوم", "متن")
+            self.assertEqual(ctx.exception.message, "too_many_notes")
+            now[0] += 6.0
+            result = bridge.note_save("/تحقیقات", "سوم", "متن")
+        self.assertTrue(result["created"])
+
+    # --------------------------------------------------------------------- audit
+    def events_for(self, call) -> tuple[tuple[int, dict], list[dict]]:
+        """Run one request while collecting the SSE events it publishes."""
+        subscription = self.server.events.subscribe()
+        try:
+            outcome = call()
+            events: list[dict] = []
+            while True:
+                try:
+                    events.append(subscription.queue.get_nowait())
+                except queue.Empty:
+                    break
+            return outcome, events
+        finally:
+            self.server.events.unsubscribe(subscription)
+
+    def test_note_save_announces_data_changed_but_autofill_save_does_not(self) -> None:
+        """The SPA is told about a quick note; a credential save stays silent on the bus."""
+        (status, payload), note_events = self.events_for(
+            lambda: self.save_note(title="اعلان", content="متن")
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["result"]["created"])
+        note_changes = [
+            event for event in note_events if event.get("event") == "data_changed"
+        ]
+        self.assertEqual(len(note_changes), 1)
+        self.assertEqual(note_changes[0]["method"], "vault.browser_note_save")
+
+        (status, payload), save_events = self.events_for(
+            lambda: self.request(
+                "POST",
+                "/api/autofill/save",
+                token=self.browser_token,
+                body={
+                    "host": "silent.example",
+                    "username": "someone@silent.example",
+                    "password": "pw",
+                },
+            )
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["result"]["state"], "created")
+        self.assertEqual(
+            [event for event in save_events if event.get("event") == "data_changed"],
+            [],
+        )
+
+    def test_audit_has_one_row_and_no_note_title_or_text(self) -> None:
+        """Exactly one allow row per call, and neither the title nor the text leaks anywhere."""
+        self.activity.clear()
+        title = "عنوان محرمانهٔ یکتا"
+        content = "متن محرمانهٔ یادداشت سریع"
+        status, payload = self.request(
+            "POST",
+            "/api/notes/save",
+            token=self.browser_token,
+            body={"folder": "/تحقیقات", "title": title, "content": content},
+        )
+        self.assertEqual(status, 200)
+        saved_path = payload["result"]["path"]
+        status, _ = self.request(
+            "GET", "/api/notes/folders", token=self.browser_token
+        )
+        self.assertEqual(status, 200)
+        rows = self.session.access_log(limit=200)
+        note_rows = [row for row in rows if row["tool"] == "vault.browser_note_save"]
+        self.assertEqual(len(note_rows), 1)
+        self.assertEqual(note_rows[0]["source"], "browser")
+        self.assertEqual(note_rows[0]["role"], "browser")
+        self.assertEqual(note_rows[0]["outcome"], "allow")
+        folder_rows = [row for row in rows if row["tool"] == "vault.browser_folders"]
+        self.assertEqual(len(folder_rows), 1)
+        self.assertEqual(folder_rows[0]["source"], "browser")
+        self.assertEqual(folder_rows[0]["outcome"], "allow")
+        logged = json.dumps(rows, ensure_ascii=False)
+        self.assertNotIn(title, logged)
+        self.assertNotIn(content, logged)
+        self.assertNotIn(saved_path, logged)
+        events = json.dumps(self.activity, ensure_ascii=False)
+        self.assertNotIn(title, events)
+        self.assertNotIn(content, events)
+
+    # --------------------------------------------------------- annotation failure
+    def test_refused_note_annotations_do_not_lose_the_file(self) -> None:
+        """A rule/permission refusal of the file note or learning row keeps the saved note."""
+        bridge = self.service.browser
+        with mock.patch.object(
+            self.session, "set_file_note", side_effect=PermissionDenied("note_denied")
+        ):
+            result = bridge.note_save("/تحقیقات", "بدون یادداشت", "متن")
+        self.assertTrue(result["created"])
+        self.assertFalse(result["learning"])
+        self.assertIsNotNone(
+            self.session.index.get_file(result["path"].lstrip("/"))
+        )
+        with mock.patch.object(
+            self.session,
+            "learning_start",
+            side_effect=PermissionDenied("learning_denied"),
+        ):
+            result = bridge.note_save(
+                "/تحقیقات", "بدون یادگیری", "متن", learning=True
+            )
+        self.assertTrue(result["created"])
+        self.assertFalse(result["learning"])
+        self.assertEqual(result["learning_error"], "PERMISSION_DENIED")
+        errors = [event for event in self.activity if event.get("outcome") == "error"]
+        self.assertTrue(errors)
+        self.assertNotIn(
+            "بدون یادداشت", json.dumps(self.activity, ensure_ascii=False)
+        )
+
+    def test_a_real_annotation_failure_propagates_and_keeps_the_file(self) -> None:
+        """Only rule/permission refusals are swallowed; a real storage error still escapes."""
+        bridge = self.service.browser
+        with mock.patch.object(
+            self.session,
+            "set_file_note",
+            side_effect=RuntimeError("sqlite is gone"),
+        ):
+            with self.assertRaises(RuntimeError):
+                bridge.note_save("/تحقیقات", "خطای واقعی", "متن")
+        saved = "/تحقیقات/خطای واقعی.md"
+        self.assertEqual(
+            self.session.read_file(saved, source="ui").decode("utf-8"), "متن"
+        )
+        self.assertIsNotNone(self.session.index.get_file(saved.lstrip("/")))
+
+    # --------------------------------------------------------------- bridge-only
+    def test_bridge_only_serves_notes_but_not_the_web_api(self) -> None:
+        """The shell's listener carries ``/api/notes/*``; ``/api/call`` stays absent."""
+        session = tmp_vault()
+        session.set_semantic_provider(semantics.StubProvider())
+        session.mkdir("تحقیقات", source="ui")
+        server = WebServer(
+            Service(session),
+            host="127.0.0.1",
+            port=0,
+            runtime_dir=session._runtime,
+            bridge_only=True,
+        )
+        server.start()
+
+        def call(
+            method: str,
+            target: str,
+            body: dict | None = None,
+            token: str | None = None,
+            headers: dict[str, str] | None = None,
+        ) -> tuple[int, dict]:
+            """One request against the bridge-only listener."""
+            connection = http.client.HTTPConnection(
+                "127.0.0.1", server.port, timeout=5.0
+            )
+            send = dict(headers or {})
+            if token:
+                send["X-Vault-Token"] = token
+            try:
+                connection.request(
+                    method,
+                    target,
+                    body=json.dumps(body).encode("utf-8") if body is not None else None,
+                    headers=send,
+                )
+                response = connection.getresponse()
+                return response.status, json.loads(
+                    response.read().decode("utf-8") or "{}"
+                )
+            finally:
+                connection.close()
+
+        try:
+            status, payload = call(
+                "POST",
+                "/api/session/claim",
+                {"scope": "browser"},
+                headers={"X-Vault-Claim": "1"},
+            )
+            self.assertEqual(status, 200)
+            token = payload["token"]
+            status, payload = call("GET", "/api/notes/folders", token=token)
+            self.assertEqual(status, 200)
+            self.assertIn(
+                "/تحقیقات",
+                [item["path"] for item in payload["result"]["folders"]],
+            )
+            status, payload = call(
+                "POST",
+                "/api/notes/save",
+                {"folder": "/تحقیقات", "title": "از دسکتاپ", "content": "متن"},
+                token=token,
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(payload["result"]["created"])
+            status, _ = call(
+                "POST",
+                "/api/call",
+                {"method": "vault.status", "params": {}},
+                token=token,
+            )
+            self.assertEqual(status, 404)
+            status, _ = call("GET", "/api/session", token=token)
+            self.assertEqual(status, 404)
+        finally:
+            server.stop()
+            session.close()
+
+
+class NotesLoopbackTest(unittest.TestCase):
+    """Both quick-note routes are loopback-only, like the credential save routes."""
+
+    def setUp(self) -> None:
+        self.session = tmp_vault()
+        self.session.mkdir("تحقیقات", source="ui")
+        self.server = WebServer(
+            Service(self.session),
+            host="0.0.0.0",
+            port=0,
+            runtime_dir=self.session._runtime,
+            keepalive=1.0,
+        )
+        self.server.start()
+        self.browser_token = self.server.browser.token
+
+    def tearDown(self) -> None:
+        self.server.stop()
+        self.session.close()
+
+    def test_a_remote_client_cannot_list_folders_or_save_a_note(self) -> None:
+        """403 FORBIDDEN off loopback for both the folder picker and the save."""
+        address = SaveLoopbackTest.lan_address()
+        if not address:
+            self.skipTest("this machine has no non-loopback IPv4 address to connect from")
+        for method, path, body in (
+            ("GET", "/api/notes/folders", None),
+            (
+                "POST",
+                "/api/notes/save",
+                {"folder": "/تحقیقات", "title": "راه دور", "content": "متن"},
+            ),
+        ):
+            with self.subTest(path=path):
+                connection = http.client.HTTPConnection(
+                    address, self.server.port, timeout=5.0
+                )
+                try:
+                    connection.request(
+                        method,
+                        path,
+                        body=json.dumps(body).encode("utf-8") if body is not None else None,
+                        headers={
+                            "X-Vault-Token": self.browser_token,
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    response = connection.getresponse()
+                    payload = json.loads(response.read().decode("utf-8") or "{}")
+                    self.assertEqual(response.status, 403)
+                    self.assertEqual(payload["error"]["code"], "FORBIDDEN")
+                    self.assertEqual(payload["error"]["message"], "loopback_only")
+                finally:
+                    connection.close()
+        denied = [
+            row
+            for row in self.session.access_log(limit=50)
+            if row["tool"] in ("/api/notes/folders", "/api/notes/save")
+            and row["outcome"] == "deny"
+        ]
+        self.assertEqual(len(denied), 2)
+        self.assertTrue(all(row["code"] == "FORBIDDEN" for row in denied))
 
 
 class WriterDriftTest(unittest.TestCase):

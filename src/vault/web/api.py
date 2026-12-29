@@ -618,6 +618,31 @@ class WebAPI:
             "vault.browser_save", self._autofill_credential(payload, with_path=True)
         )
 
+    # --------------------------------------------------------------------- /api/notes
+    def notes_folders(self) -> Response:
+        """Return the folders a quick note may be filed into (metadata only)."""
+        return self._notes_call("vault.browser_folders", {})
+
+    def notes_save(self, payload: Any) -> Response:
+        """Store one quick note in the folder the user picked (browser token only)."""
+        return self._notes_call(
+            "vault.browser_note_save", self._note_payload(payload)
+        )
+
+    @staticmethod
+    def _note_payload(payload: Any) -> dict[str, Any]:
+        """Take the quick-note fields from ``payload``; unknown keys are ignored.
+
+        Types are checked by the bridge (a non-string folder/title/content is refused with the
+        field's own error, and a non-boolean ``learning`` is refused rather than coerced).
+        """
+        params: dict[str, Any] = {}
+        if isinstance(payload, dict):
+            for key in ("folder", "title", "content", "learning"):
+                if key in payload:
+                    params[key] = payload[key]
+        return params
+
     @staticmethod
     def _autofill_credential(payload: Any, *, with_path: bool = False) -> dict[str, Any]:
         """Whitelist the fields of a save payload (unknown keys are dropped, not passed on).
@@ -634,12 +659,15 @@ class WebAPI:
                     params[key] = value
         return params
 
-    def _autofill_call(self, method: str, params: dict[str, Any]) -> Response:
+    def _autofill_call(
+        self, method: str, params: dict[str, Any], *, announce_change: bool = False
+    ) -> Response:
         """Dispatch one browser-role call and shape its errors like the rest of the API.
 
         The caller has already been authenticated with the *browser* token (see
         ``web/server.py``); this only routes, maps errors and publishes the same ``log`` event
-        the web UI's own calls publish.
+        the web UI's own calls publish. ``announce_change`` adds a ``data_changed`` event after
+        a successful write so an open SPA refreshes its cached listing.
         """
         if self.browser is None:
             return json_response(
@@ -695,7 +723,17 @@ class WebAPI:
                 },
             )
         self.events.publish("log", {"tool": method, "outcome": "allow"})
+        if announce_change:
+            self.events.publish("data_changed", {"method": method})
         return json_response(200, {"ok": True, "result": result})
+
+    def _notes_call(self, method: str, params: dict[str, Any]) -> Response:
+        """Dispatch one browser-role note call, announcing the write to the SPA."""
+        return self._autofill_call(
+            method,
+            params,
+            announce_change=(method == "vault.browser_note_save"),
+        )
 
     # --------------------------------------------------------- /api/session/unlock
     def unlock(self, payload: Any, ip: str) -> Response:

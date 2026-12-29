@@ -881,6 +881,19 @@ class Service:
             session_id=session_id,
         )
 
+    def _h_browser_folders(self, params: dict, role: str, session_id: str) -> dict:
+        """Return the folders a quick note may be filed into (metadata only)."""
+        return self._require_browser().folders()
+
+    def _h_browser_note_save(self, params: dict, role: str, session_id: str) -> dict:
+        """Store one quick note from the browser bridge in the chosen folder."""
+        return self._require_browser().note_save(
+            _text_or_empty(params.get("folder")),
+            _text_or_empty(params.get("title")),
+            _text_or_empty(params.get("content")),
+            learning=params.get("learning", False),
+        )
+
     # ------------------------------------------------------------ handlers: search
     @staticmethod
     def _prefix(params: dict) -> str | None:
@@ -1729,6 +1742,8 @@ class Service:
         "vault.browser_reveal_card": (_h_browser_reveal_card, _BROWSER_ONLY),
         "vault.browser_save_check": (_h_browser_save_check, _BROWSER_ONLY),
         "vault.browser_save": (_h_browser_save, _BROWSER_ONLY),
+        "vault.browser_folders": (_h_browser_folders, _BROWSER_ONLY),
+        "vault.browser_note_save": (_h_browser_note_save, _BROWSER_ONLY),
     }
 
 
