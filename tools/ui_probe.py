@@ -15,6 +15,7 @@ import base64
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -160,6 +161,70 @@ def build_vault() -> VaultSession:
         seen=now - 5 * 86_400_000,
     )
     session.learning_start("/الف/ب/ج/د/عمیق.md")
+    # The browser section: two categorized bookmarks, one without a category, one unsafe
+    # ``javascript:`` link that must never become an anchor, and three history entries
+    # (two today, one yesterday) so the view has both day headings.
+    session.save_bookmark(
+        bookmark_id="bm-probe-qt",
+        url="https://doc.qt.io/qt-6/qtwebengine-overview.html",
+        title="مستندات Qt 6 — QWebEngine",
+        description="مرجع صفحه‌های وب درون‌برنامه‌ای و پرچم‌های تنظیماتش",
+        category="کاری",
+    )
+    session.save_bookmark(
+        bookmark_id="bm-probe-farsbase",
+        url="https://farsbase.net/",
+        title="FarsBase — دانشنامهٔ فارس‌بیس",
+        description="پایگاه دانش فارسی؛ برای مقایسهٔ ساختار موجودیت‌ها",
+        category="تحقیق",
+    )
+    session.save_bookmark(
+        bookmark_id="bm-probe-recipe",
+        url="https://example.com/recipes/ghormeh",
+        title="دستور پخت قورمه‌سبزی",
+        description="نسخهٔ مادربزرگ: لوبیا قرمز، لیمو عمانی",
+        category="",
+    )
+    session.save_bookmark(
+        bookmark_id="bm-probe-unsafe",
+        url="javascript:alert(1)",
+        title="آزمایش امنیت لینک",
+        description="این لینک نباید قابل کلیک باشد",
+        category="ناامن",
+    )
+    today_start = int(
+        datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000
+    )
+    session.record_history([
+        {
+            "url": "https://doc.qt.io/qt-6/qtwebengine-overview.html",
+            "title": "مستندات Qt 6 — QWebEngine",
+            "visited_at": now,
+            "visit_count": 3,
+        },
+        {
+            "url": "https://farsbase.net/",
+            "title": "FarsBase — دانشنامهٔ فارس‌بیس",
+            "visited_at": max(today_start + 1000, now - 60_000),
+            "visit_count": 1,
+        },
+        {
+            "url": "https://example.com/recipes/ghormeh",
+            "title": "دستور پخت قورمه‌سبزی",
+            "visited_at": today_start - 3_600_000,
+            "visit_count": 2,
+        },
+    ])
+    # Older archive visits so the history spans two pages (58 rows total at page size 50).
+    session.record_history([
+        {
+            "url": f"https://old{index}.example.com/page/{index}",
+            "title": f"صفحهٔ آرشیوی {index}",
+            "visited_at": now - (2 + index % 39) * 86_400_000,
+            "visit_count": 1,
+        }
+        for index in range(1, 56)
+    ])
     return session
 
 

@@ -20,6 +20,7 @@ import queue
 import re
 import socket
 import sqlite3
+import threading
 import unicodedata
 import unittest
 from pathlib import Path
@@ -29,13 +30,16 @@ from support import assert_private_mode, tmp_vault
 from vault.api import browser as browser_module
 from vault.api.browser import BrowserBridge
 from vault.api.service import Service
+from vault.core import browser_data as bd
 from vault.core import credentials as creds
+from vault.core import journal
 from vault.core import semantics
 from vault.core.credentials import BROWSER_CATEGORY, CREDENTIAL_ROOT
 from vault.core.security import BROWSER_CREATABLE_LEVELS, SOURCE_BROWSER, Policy
 from vault.core.session import VaultSession
 from vault.errors import BadRequest, PermissionDenied, VaultLocked
-from vault.web.server import WebServer
+from vault.web.api import MUTATING_METHODS
+from vault.web.server import WebServer, _bridge_route
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 IMPORTER = REPO_ROOT / "tools" / "keepass-migration" / "apply.py"
@@ -1560,6 +1564,879 @@ class NotesLoopbackTest(unittest.TestCase):
         ]
         self.assertEqual(len(denied), 2)
         self.assertTrue(all(row["code"] == "FORBIDDEN" for row in denied))
+
+
+class _FakeSyncJob:
+    """Minimal stand-in for ``journal_sync_job`` in sync-now tests."""
+
+    def __init__(self, running: bool = False) -> None:
+        self.running = running
+
+    def status(self) -> dict:
+        return {"running": self.running}
+
+
+class BrowserSyncBridgeTest(unittest.TestCase):
+    """The Hermes sync bridge methods: history, bookmarks, chats and sync-now."""
+
+    def setUp(self) -> None:
+        self.session = tmp_vault()
+        self.service = Service(self.session)
+        self.bridge = BrowserBridge(self.service, runtime_dir=self.session._runtime)
+        self.service.attach_browser(self.bridge)
+        self.bridge.start()
+        self.activity: list[dict] = []
+        self.session.on_activity = self.activity.append
+
+    def tearDown(self) -> None:
+        self.bridge.stop()
+        self.session.close()
+
+    def test_sync_history_skips_invalid_items_and_still_journals(self) -> None:
+        result = self.bridge.sync_history(
+            [
+                {
+                    "url": "https://history-marker.example/page",
+                    "title": "  عنوان   صفحه  ",
+                    "visited_at": 1_700_000_001_000,
+                    "visit_count": 3,
+                },
+                {"url": "not-a-url", "title": "بد", "visited_at": 1_700_000_002_000},
+                "junk",
+                {"url": "https://no-time.example/", "title": "بدون زمان"},
+            ]
+        )
+        self.assertEqual(result, {"upserted": 1, "skipped": 3})
+        row = self.session.store.get_history_entry(
+            "https://history-marker.example/page"
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual(row["title"], "عنوان صفحه")
+        self.assertEqual(row["visit_count"], 3)
+        self.assertEqual(row["source"], "browser")
+        ops = [
+            op
+            for op in journal.pending(self.session.index)
+            if op["kind"] == "webhistory"
+        ]
+        self.assertEqual(len(ops), 1, "quiet_scan must not silence the journal op")
+        self.assertNotIn(
+            "history-marker.example",
+            json.dumps(ops[0], ensure_ascii=False),
+        )
+        self.assertEqual(
+            [event for event in self.activity if event.get("tool") == "record_history"],
+            [],
+        )
+        logs = [
+            row
+            for row in self.session.access_log(limit=100)
+            if row["tool"] == "record_history"
+        ]
+        self.assertEqual(logs, [], "quiet_scan suppresses the per-row audit log")
+
+    def test_sync_bookmarks_flow_keeps_vault_description_and_manual_row(self) -> None:
+        manual = self.session.save_bookmark(
+            url="https://manual.example/",
+            title="بوک‌مارک دستی",
+            description="توضیح دستی",
+            category="خودم",
+        )["bookmark"]
+        url = "https://hermes-bookmark.example/a"
+        first = self.bridge.sync_bookmarks(
+            [
+                {"url": url, "title": "هرمس", "category": "کار"},
+                {"url": "not-a-url", "title": "بد"},
+                "junk",
+            ],
+            [],
+        )
+        self.assertEqual(first, {"upserted": 1, "removed": 0, "skipped": 2})
+        hermes_id = bd.hermes_bookmark_id(url)
+        row = self.session.store.get_bookmark(hermes_id)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["title"], "هرمس")
+        self.assertEqual(row["category"], "کار")
+        self.assertEqual(row["description"], "")
+        self.assertEqual(row["source"], "hermes-browser")
+        self.assertEqual(self.session.store.count_bookmarks(), 2)
+
+        # The vault user edits the description; Hermes may change title/category only.
+        self.session.save_bookmark(
+            bookmark_id=hermes_id,
+            url=url,
+            title="هرمس",
+            description="توضیح گاوصندوق",
+            category="کار",
+        )
+        second = self.bridge.sync_bookmarks(
+            [{"url": url, "title": "عنوان تازه", "category": "دسته تازه"}], []
+        )
+        self.assertEqual(second, {"upserted": 1, "removed": 0, "skipped": 0})
+        row = self.session.store.get_bookmark(hermes_id)
+        self.assertEqual(row["title"], "عنوان تازه")
+        self.assertEqual(row["category"], "دسته تازه")
+        self.assertEqual(row["description"], "توضیح گاوصندوق")
+        self.assertEqual(row["source"], "hermes-browser")
+
+        # Remove only deletes Hermes-owned bookmarks, never the manual vault row.
+        third = self.bridge.sync_bookmarks(
+            [], [url, "https://manual.example/", "https://absent.example/"]
+        )
+        self.assertEqual(third, {"upserted": 0, "removed": 1, "skipped": 0})
+        self.assertIsNone(self.session.store.get_bookmark(hermes_id))
+        self.assertIsNotNone(self.session.store.get_bookmark(manual["id"]))
+        self.assertEqual(self.session.store.count_bookmarks(), 1)
+
+    def test_sync_chats_updates_same_id_and_isolates_bad_chat(self) -> None:
+        chat = {
+            "id": "hermes-chat-1",
+            "title": "گفتگوی هرمس",
+            "chat_time": 1_700_000_000_000,
+            "source": "hermes",
+            "project": "پروژه",
+            "model": "مدل",
+            "tags": ["تگ"],
+            "messages": [
+                {"role": "user", "content": "سلام"},
+                {"role": "assistant", "content": "درود"},
+            ],
+            "unknown_key": "ignored",
+        }
+        first = self.bridge.sync_chats([chat])
+        self.assertEqual(first, {"saved": 1, "skipped": 0, "failed": []})
+        stored = self.session.get_chat("hermes-chat-1")
+        self.assertEqual(stored["title"], "گفتگوی هرمس")
+        self.assertEqual(stored["project"], "پروژه")
+        self.assertEqual(stored["model"], "مدل")
+        self.assertEqual(stored["tags"], ["تگ"])
+        self.assertFalse(stored["has_thinking"])
+        self.assertEqual(stored["message_count"], 2)
+        self.assertEqual(self.session.list_chats()["total"], 1)
+
+        second = self.bridge.sync_chats(
+            [
+                {
+                    **chat,
+                    "title": "گفتگوی به‌روزشده",
+                    "messages": [{"role": "user", "content": "پیام دوم"}],
+                }
+            ]
+        )
+        self.assertEqual(second, {"saved": 1, "skipped": 0, "failed": []})
+        listed = self.session.list_chats()
+        self.assertEqual(listed["total"], 1)
+        self.assertEqual(listed["chats"][0]["title"], "گفتگوی به‌روزشده")
+        stored = self.session.get_chat("hermes-chat-1")
+        self.assertEqual(stored["message_count"], 1)
+        self.assertFalse(stored["has_thinking"])
+
+        third = self.bridge.sync_chats(
+            [
+                {
+                    "id": "bad-chat",
+                    "title": "بد",
+                    "messages": [{"role": "wizard", "content": "x"}],
+                },
+                "junk",
+                {
+                    "id": "good-chat",
+                    "title": "خوب",
+                    "messages": [{"role": "user", "content": "ok"}],
+                },
+            ]
+        )
+        self.assertEqual(third["saved"], 1)
+        self.assertEqual(third["skipped"], 1)
+        self.assertEqual(third["failed"], [{"id": "bad-chat", "code": "BAD_REQUEST"}])
+        self.assertIsNone(self.session.store.get_chat("bad-chat"))
+        self.assertIsNotNone(self.session.store.get_chat("good-chat"))
+
+    def test_sync_limits_and_rate_limits(self) -> None:
+        with self.assertRaises(BadRequest) as ctx:
+            self.bridge.sync_history(
+                [{}] * (bd.MAX_SYNC_HISTORY_ENTRIES + 1)
+            )
+        self.assertEqual(ctx.exception.message, "sync_too_large")
+        with self.assertRaises(BadRequest) as ctx:
+            self.bridge.sync_bookmarks([{}] * (bd.MAX_SYNC_BOOKMARKS + 1), [])
+        self.assertEqual(ctx.exception.message, "sync_too_large")
+        with self.assertRaises(BadRequest) as ctx:
+            self.bridge.sync_bookmarks(
+                [], ["https://x.example/"] * (bd.MAX_SYNC_REMOVE + 1)
+            )
+        self.assertEqual(ctx.exception.message, "sync_too_large")
+        with self.assertRaises(BadRequest) as ctx:
+            self.bridge.sync_chats([{}] * (bd.MAX_SYNC_CHATS + 1))
+        self.assertEqual(ctx.exception.message, "sync_too_large")
+        for call, argument in (
+            (self.bridge.sync_history, "not-a-list"),
+            (self.bridge.sync_chats, "not-a-list"),
+        ):
+            with self.subTest(call=call.__name__):
+                with self.assertRaises(BadRequest) as ctx:
+                    call(argument)
+                self.assertEqual(ctx.exception.message, "invalid_batch")
+        with self.assertRaises(BadRequest) as ctx:
+            self.bridge.sync_bookmarks("not-a-list", [])
+        self.assertEqual(ctx.exception.message, "invalid_batch")
+        with self.assertRaises(BadRequest) as ctx:
+            self.bridge.sync_chats([])
+        self.assertEqual(ctx.exception.message, "invalid_batch")
+
+        with mock.patch.object(bd, "MAX_SYNC_CHAT_CHARS", 5):
+            with self.assertRaises(BadRequest) as ctx:
+                self.bridge.sync_chats(
+                    [
+                        {
+                            "id": "too-big",
+                            "title": "بزرگ",
+                            "messages": [{"role": "user", "content": "123456"}],
+                        }
+                    ]
+                )
+            self.assertEqual(ctx.exception.message, "sync_too_large")
+
+        history_bridge = BrowserBridge(
+            self.service, runtime_dir=self.session._runtime, sync_history_limit=1
+        )
+        history_bridge.sync_history([])
+        with self.assertRaises(PermissionDenied) as ctx:
+            history_bridge.sync_history([])
+        self.assertEqual(ctx.exception.message, "too_many_sync")
+        bookmarks_bridge = BrowserBridge(
+            self.service, runtime_dir=self.session._runtime, sync_bookmarks_limit=1
+        )
+        bookmarks_bridge.sync_bookmarks([], [])
+        with self.assertRaises(PermissionDenied) as ctx:
+            bookmarks_bridge.sync_bookmarks([], [])
+        self.assertEqual(ctx.exception.message, "too_many_sync")
+
+    def test_sync_chats_rate_limit_honours_configured_window(self) -> None:
+        now = [100.0]
+        bridge = BrowserBridge(
+            self.service,
+            runtime_dir=self.session._runtime,
+            sync_chats_limit=1,
+            clock=lambda: now[0],
+        )
+        chat = {
+            "id": "window-chat",
+            "title": "پنجره",
+            "messages": [{"role": "user", "content": "x"}],
+        }
+        with mock.patch.object(
+            browser_module,
+            "SYNC_CHATS_RATE",
+            browser_module.SYNC_CHATS_RATE._replace(window=5.0),
+        ):
+            self.assertEqual(bridge.sync_chats([chat])["saved"], 1)
+            with self.assertRaises(PermissionDenied) as ctx:
+                bridge.sync_chats([chat])
+            self.assertEqual(ctx.exception.message, "too_many_sync")
+            now[0] += 6.0
+            self.assertEqual(bridge.sync_chats([chat])["saved"], 1)
+
+    def test_sync_now_started_running_throttled_and_more_loop(self) -> None:
+        calls: list[str] = []
+        finished = threading.Event()
+
+        def fake_sync() -> dict:
+            calls.append("sync")
+            return {"more": len(calls) < 2}
+
+        def fake_publish() -> dict:
+            finished.set()
+            return {}
+
+        with mock.patch.object(
+            self.session, "journal_sync_job", return_value=_FakeSyncJob(False)
+        ), mock.patch.object(
+            self.session, "sync_journal", side_effect=fake_sync
+        ), mock.patch.object(
+            self.session, "publish_reader_snapshot", side_effect=fake_publish
+        ):
+            result = self.bridge.sync_now()
+            self.assertEqual(result, {"started": True, "reason": None})
+            self.assertTrue(finished.wait(3.0))
+        self.assertEqual(len(calls), 2, "a more=True answer must loop until done")
+
+        with mock.patch.object(
+            self.session, "journal_sync_job", return_value=_FakeSyncJob(True)
+        ), mock.patch.object(self.session, "sync_journal") as sync:
+            result = self.bridge.sync_now()
+            self.assertEqual(result, {"started": False, "reason": "running"})
+            sync.assert_not_called()
+
+        throttled = BrowserBridge(
+            self.service, runtime_dir=self.session._runtime, sync_now_limit=1
+        )
+        done = threading.Event()
+        sync_calls: list[int] = []
+
+        def quick_sync() -> dict:
+            sync_calls.append(1)
+            return {"more": False}
+
+        def quick_publish() -> dict:
+            done.set()
+            return {}
+
+        with mock.patch.object(
+            self.session, "journal_sync_job", return_value=_FakeSyncJob(False)
+        ), mock.patch.object(
+            self.session, "sync_journal", side_effect=quick_sync
+        ) as sync_mock, mock.patch.object(
+            self.session, "publish_reader_snapshot", side_effect=quick_publish
+        ):
+            self.assertEqual(
+                throttled.sync_now(), {"started": True, "reason": None}
+            )
+            self.assertTrue(done.wait(3.0))
+            self.assertEqual(sync_mock.call_count, 1)
+            with mock.patch.object(
+                browser_module.threading, "Thread"
+            ) as thread_cls:
+                self.assertEqual(
+                    throttled.sync_now(), {"started": False, "reason": "throttled"}
+                )
+                thread_cls.assert_not_called()
+            self.assertEqual(sync_mock.call_count, 1)
+            self.assertEqual(len(sync_calls), 1)
+
+
+class BrowserSyncHttpTest(unittest.TestCase):
+    """The loopback ``/api/sync/*`` surface, its auth, whitelist and audit trail."""
+
+    def setUp(self) -> None:
+        self.session = tmp_vault()
+        self.session.set_semantic_provider(semantics.StubProvider())
+        self.service = Service(self.session)
+        self.activity: list[dict] = []
+        self.session.on_activity = self.activity.append
+        self.server = WebServer(
+            self.service,
+            host="127.0.0.1",
+            port=0,
+            runtime_dir=self.session._runtime,
+            keepalive=1.0,
+        )
+        self.server.start()
+        self.port = self.server.port
+        self.web_token = self.server.token
+        self.browser_token = self.server.browser.token
+
+    def tearDown(self) -> None:
+        self.server.stop()
+        self.session.close()
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        token: str | None = None,
+        body: dict | None = None,
+    ) -> tuple[int, dict]:
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5.0)
+        send = {"Content-Type": "application/json"}
+        if token is not None:
+            send["X-Vault-Token"] = token
+        payload = json.dumps(body).encode("utf-8") if body is not None else None
+        try:
+            connection.request(method, path, body=payload, headers=send)
+            response = connection.getresponse()
+            raw = response.read()
+            return response.status, json.loads(raw.decode("utf-8") or "{}")
+        finally:
+            connection.close()
+
+    def logs(self, tool: str, outcome: str = "allow") -> list[dict]:
+        return [
+            row
+            for row in self.session.access_log(limit=300)
+            if row["tool"] == tool and row["outcome"] == outcome
+        ]
+
+    def test_sync_routes_require_the_browser_token(self) -> None:
+        # The auth checks hit vault-now too; keep its worker thread off the real sync code.
+        self.session.journal_sync_job = lambda: _FakeSyncJob(False)
+        self.session.sync_journal = lambda *a, **k: {"more": False}
+        self.session.publish_reader_snapshot = lambda *a, **k: {}
+        cases = (
+            ("/api/sync/history", {"entries": []}),
+            ("/api/sync/bookmarks", {"bookmarks": [], "remove": []}),
+            ("/api/sync/chats", {"chats": []}),
+            ("/api/sync/vault-now", {}),
+        )
+        for path, body in cases:
+            with self.subTest(path=path):
+                status, payload = self.request(
+                    "POST", path, token=self.browser_token, body=body
+                )
+                # Empty chats is a batch error, but auth passed and the route exists.
+                if path == "/api/sync/chats":
+                    self.assertEqual(status, 400)
+                    self.assertEqual(payload["error"]["message"], "invalid_batch")
+                else:
+                    self.assertEqual(status, 200)
+                status, payload = self.request(
+                    "POST", path, token=self.web_token, body=body
+                )
+                self.assertEqual(status, 401)
+                self.assertEqual(payload["error"]["code"], "UNAUTHORIZED")
+                status, payload = self.request("POST", path, body=body)
+                self.assertEqual(status, 401)
+                self.assertEqual(payload["error"]["code"], "UNAUTHORIZED")
+
+        status, _ = self.request(
+            "GET", "/api/sync/history", token=self.browser_token
+        )
+        self.assertEqual(status, 404)
+        status, _ = self.request(
+            "POST", "/api/sync/unknown", token=self.browser_token, body={}
+        )
+        self.assertEqual(status, 404)
+        status, _ = self.request(
+            "POST",
+            "/api/call",
+            token=self.browser_token,
+            body={"method": "vault.status", "params": {}},
+        )
+        self.assertEqual(status, 401)
+        status, payload = self.request(
+            "POST",
+            "/api/call",
+            token=self.web_token,
+            body={"method": "vault.browser_sync_history", "params": {"entries": []}},
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["error"]["code"], "PERMISSION_DENIED")
+
+    def test_sync_payload_whitelist_and_audit_has_no_content(self) -> None:
+        history_url = "https://history-audit-marker.example/secret-path"
+        history_title = "عنوان-تاریخچه-محرمانه-۶۶"
+        bookmark_url = "https://bookmark-audit-marker.example/x"
+        bookmark_title = "عنوان-بوک‌مارک-محرمانه-۶۶"
+        chat_content = "محتوای-گفتگوی-محرمانه-۶۶"
+        original_dispatch = self.service.dispatch
+        captured: list[tuple[str, dict]] = []
+
+        def spy(method: str, params: dict, **kwargs: object) -> dict:
+            captured.append((method, dict(params)))
+            return original_dispatch(method, params, **kwargs)
+
+        def sync_post(path: str, body: dict) -> tuple[int, dict, dict]:
+            captured.clear()
+            with mock.patch.object(self.service, "dispatch", side_effect=spy):
+                status, payload = self.request(
+                    "POST", path, token=self.browser_token, body=body
+                )
+            return status, payload, captured[0][1] if captured else {}
+
+        status, payload, sent = sync_post(
+            "/api/sync/history",
+            {
+                "entries": [
+                    {
+                        "url": history_url,
+                        "title": history_title,
+                        "visited_at": 1_700_000_001_000,
+                    }
+                ],
+                "unknown_key": "ignored",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["result"], {"upserted": 1, "skipped": 0})
+        self.assertEqual(set(sent), {"entries"})
+        status, payload = self.request(
+            "POST",
+            "/api/sync/history",
+            token=self.browser_token,
+            body={"entries": "not-a-list"},
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"]["message"], "invalid_batch")
+
+        status, payload, sent = sync_post(
+            "/api/sync/bookmarks",
+            {
+                "bookmarks": [
+                    {
+                        "url": bookmark_url,
+                        "title": bookmark_title,
+                        "category": "دسته-محرمانه",
+                    }
+                ],
+                "remove": [],
+                "unknown_key": "ignored",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            payload["result"], {"upserted": 1, "removed": 0, "skipped": 0}
+        )
+        self.assertEqual(set(sent), {"bookmarks", "remove"})
+        status, payload = self.request(
+            "POST",
+            "/api/sync/bookmarks",
+            token=self.browser_token,
+            body={"bookmarks": "not-a-list"},
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"]["message"], "invalid_batch")
+
+        status, payload, sent = sync_post(
+            "/api/sync/chats",
+            {
+                "chats": [
+                    {
+                        "id": "sync-http-chat",
+                        "title": "گفتگوی HTTP",
+                        "messages": [{"role": "user", "content": chat_content}],
+                    }
+                ],
+                "unknown_key": "ignored",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            payload["result"], {"saved": 1, "skipped": 0, "failed": []}
+        )
+        self.assertEqual(set(sent), {"chats"})
+        status, payload = self.request(
+            "POST",
+            "/api/sync/chats",
+            token=self.browser_token,
+            body={"chats": "not-a-list"},
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"]["message"], "invalid_batch")
+
+        for tool in (
+            "vault.browser_sync_history",
+            "vault.browser_sync_bookmarks",
+            "vault.browser_sync_chats",
+        ):
+            rows = self.logs(tool)
+            self.assertEqual(len(rows), 1, tool)
+            self.assertEqual(rows[0]["source"], "browser")
+            self.assertEqual(rows[0]["role"], "browser")
+        rows = self.session.access_log(limit=300)
+        logged = json.dumps(rows, ensure_ascii=False)
+        for marker in (
+            history_url,
+            history_title,
+            bookmark_url,
+            bookmark_title,
+            "دسته-محرمانه",
+            chat_content,
+            "گفتگوی HTTP",
+        ):
+            self.assertNotIn(marker, logged)
+        events = json.dumps(self.activity, ensure_ascii=False)
+        for marker in (
+            history_url,
+            history_title,
+            bookmark_url,
+            bookmark_title,
+            chat_content,
+        ):
+            self.assertNotIn(marker, events)
+
+    def test_bookmark_and_history_web_methods_log_one_row_without_content(self) -> None:
+        marker_url = "https://call-audit-marker.example/secret"
+        marker_title = "عنوان-فراخوانی-محرمانه"
+        marker_description = "توضیح-فراخوانی-محرمانه"
+        status, payload = self.request(
+            "POST",
+            "/api/call",
+            token=self.web_token,
+            body={
+                "method": "vault.bookmark_save",
+                "params": {
+                    "url": marker_url,
+                    "title": marker_title,
+                    "description": marker_description,
+                    "category": "دسته",
+                },
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        bookmark_id = payload["result"]["bookmark"]["id"]
+        status, payload = self.request(
+            "POST",
+            "/api/call",
+            token=self.web_token,
+            body={"method": "vault.bookmark_list", "params": {"query": "محرمانه"}},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["result"]["total"], 1)
+        status, payload = self.request(
+            "POST",
+            "/api/call",
+            token=self.web_token,
+            body={
+                "method": "vault.history_delete",
+                "params": {"url": "https://missing.example/"},
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["result"], {"deleted": False})
+        status, payload = self.request(
+            "POST",
+            "/api/call",
+            token=self.web_token,
+            body={
+                "method": "vault.bookmark_delete",
+                "params": {"id": bookmark_id},
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["result"], {"deleted": True})
+
+        rows = self.logs("vault.bookmark_save")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["source"], "web")
+        self.assertEqual(rows[0]["outcome"], "allow")
+        self.assertEqual(len(self.logs("vault.bookmark_list")), 1)
+        self.assertEqual(len(self.logs("vault.history_delete")), 1)
+        self.assertEqual(len(self.logs("vault.bookmark_delete")), 1)
+        logged = json.dumps(self.session.access_log(limit=300), ensure_ascii=False)
+        for marker in (marker_url, marker_title, marker_description):
+            self.assertNotIn(marker, logged)
+
+    def test_bookmark_audit_target_paths_use_the_bookmarks_prefix(self) -> None:
+        self.assertEqual(
+            Service._target_path({"id": "bm-1"}, "vault.bookmark_save"),
+            "bookmarks/bm-1",
+        )
+        self.assertEqual(
+            Service._target_path({"id": "bm-1"}, "vault.bookmark_delete"),
+            "bookmarks/bm-1",
+        )
+        self.assertEqual(
+            Service._target_path({"id": "chat-1"}, "vault.chat_save"),
+            "chats/chat-1",
+        )
+        self.assertEqual(Service._target_path({"id": "chat-1"}), "chats/chat-1")
+        self.assertEqual(Service._target_path({"path": "/a/b.md"}), "/a/b.md")
+
+        status, payload = self.request(
+            "POST",
+            "/api/call",
+            token=self.web_token,
+            body={
+                "method": "vault.bookmark_save",
+                "params": {
+                    "id": "audit-bm-1",
+                    "url": "https://audit-target.example/",
+                    "title": "برچسب",
+                },
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        save_rows = self.logs("vault.bookmark_save")
+        self.assertEqual(len(save_rows), 1)
+        self.assertEqual(save_rows[0]["target_path"], "bookmarks/audit-bm-1")
+
+        status, payload = self.request(
+            "POST",
+            "/api/call",
+            token=self.web_token,
+            body={
+                "method": "vault.bookmark_delete",
+                "params": {"id": "audit-bm-1"},
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        delete_rows = self.logs("vault.bookmark_delete")
+        self.assertEqual(len(delete_rows), 1)
+        self.assertEqual(delete_rows[0]["target_path"], "bookmarks/audit-bm-1")
+
+    def test_sync_vault_now_over_http(self) -> None:
+        done = threading.Event()
+        published = threading.Event()
+
+        def fake_sync() -> dict:
+            return {"more": False}
+
+        def fake_publish() -> dict:
+            published.set()
+            done.set()
+            return {}
+
+        with mock.patch.object(
+            self.session, "journal_sync_job", return_value=_FakeSyncJob(False)
+        ), mock.patch.object(
+            self.session, "sync_journal", side_effect=fake_sync
+        ), mock.patch.object(
+            self.session, "publish_reader_snapshot", side_effect=fake_publish
+        ):
+            status, payload = self.request(
+                "POST", "/api/sync/vault-now", token=self.browser_token, body={}
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                payload["result"], {"started": True, "reason": None}
+            )
+            self.assertTrue(published.wait(3.0))
+        self.assertTrue(done.is_set())
+        self.assertEqual(len(self.logs("vault.browser_sync_now")), 1)
+
+    def test_bridge_only_serves_sync_but_not_the_web_api(self) -> None:
+        for path in (
+            "/api/sync/history",
+            "/api/sync/bookmarks",
+            "/api/sync/chats",
+            "/api/sync/vault-now",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(_bridge_route("POST", path))
+        self.assertFalse(_bridge_route("POST", "/api/call"))
+
+        session = tmp_vault()
+        session.set_semantic_provider(semantics.StubProvider())
+        server = WebServer(
+            Service(session),
+            host="127.0.0.1",
+            port=0,
+            runtime_dir=session._runtime,
+            bridge_only=True,
+        )
+        server.start()
+
+        def call(
+            method: str,
+            target: str,
+            body: dict | None = None,
+            token: str | None = None,
+            headers: dict[str, str] | None = None,
+        ) -> tuple[int, dict]:
+            connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5.0)
+            send = dict(headers or {})
+            if token:
+                send["X-Vault-Token"] = token
+            try:
+                connection.request(
+                    method,
+                    target,
+                    body=json.dumps(body).encode("utf-8") if body is not None else None,
+                    headers=send,
+                )
+                response = connection.getresponse()
+                return response.status, json.loads(
+                    response.read().decode("utf-8") or "{}"
+                )
+            finally:
+                connection.close()
+
+        try:
+            status, payload = call(
+                "POST",
+                "/api/session/claim",
+                {"scope": "browser"},
+                headers={"X-Vault-Claim": "1"},
+            )
+            self.assertEqual(status, 200)
+            token = payload["token"]
+            status, payload = call(
+                "POST",
+                "/api/sync/history",
+                {
+                    "entries": [
+                        {
+                            "url": "https://bridge-only.example/",
+                            "title": "از پل",
+                            "visited_at": 1_700_000_001_000,
+                        }
+                    ]
+                },
+                token=token,
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(payload["result"]["upserted"], 1)
+            status, _ = call(
+                "POST",
+                "/api/call",
+                {"method": "vault.status", "params": {}},
+                token=token,
+            )
+            self.assertEqual(status, 404)
+            status, _ = call("GET", "/api/session", token=token)
+            self.assertEqual(status, 404)
+        finally:
+            server.stop()
+            session.close()
+
+    def test_mutating_methods_cover_the_new_browser_data_routes(self) -> None:
+        expected = {
+            "vault.bookmark_save",
+            "vault.bookmark_delete",
+            "vault.history_delete",
+            "vault.history_clear",
+            "vault.browser_sync_history",
+            "vault.browser_sync_bookmarks",
+            "vault.browser_sync_chats",
+            "vault.browser_sync_now",
+        }
+        self.assertTrue(expected <= MUTATING_METHODS)
+
+
+class BrowserSyncLoopbackTest(unittest.TestCase):
+    """All ``/api/sync/*`` routes are loopback-only, like credential saves and quick notes."""
+
+    def setUp(self) -> None:
+        self.session = tmp_vault()
+        self.server = WebServer(
+            Service(self.session),
+            host="0.0.0.0",
+            port=0,
+            runtime_dir=self.session._runtime,
+            keepalive=1.0,
+        )
+        self.server.start()
+        self.browser_token = self.server.browser.token
+
+    def tearDown(self) -> None:
+        self.server.stop()
+        self.session.close()
+
+    def test_a_remote_client_is_refused_with_forbidden(self) -> None:
+        address = SaveLoopbackTest.lan_address()
+        if not address:
+            self.skipTest("this machine has no non-loopback IPv4 address to connect from")
+        connection = http.client.HTTPConnection(address, self.server.port, timeout=5.0)
+        try:
+            connection.request(
+                "POST",
+                "/api/sync/history",
+                body=json.dumps({"entries": []}).encode("utf-8"),
+                headers={
+                    "X-Vault-Token": self.browser_token,
+                    "Content-Type": "application/json",
+                },
+            )
+            response = connection.getresponse()
+            payload = json.loads(response.read().decode("utf-8") or "{}")
+            self.assertEqual(response.status, 403)
+            self.assertEqual(payload["error"]["code"], "FORBIDDEN")
+            self.assertEqual(payload["error"]["message"], "loopback_only")
+        finally:
+            connection.close()
+        denied = [
+            row
+            for row in self.session.access_log(limit=50)
+            if row["tool"] == "/api/sync/history"
+            and row["outcome"] == "deny"
+        ]
+        self.assertEqual(len(denied), 1)
+        self.assertEqual(denied[0]["code"], "FORBIDDEN")
 
 
 class WriterDriftTest(unittest.TestCase):

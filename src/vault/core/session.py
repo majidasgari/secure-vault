@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import difflib
+import json
 import logging
 import os
 import re
@@ -33,6 +34,7 @@ from ..errors import (
     VaultLocked,
 )
 from ..util import is_within, normalize_vault_path, now_ms, sha256_hex, wipe
+from . import browser_data
 from . import chats as chats_mod
 from . import credentials
 from . import journal as journal_mod
@@ -47,6 +49,7 @@ from .meta import META_FILENAME, VaultMeta
 from .security import (
     LEVELS,
     SECRET_LEVELS,
+    SOURCE_BROWSER,
     SOURCE_MCP,
     SOURCE_UI,
     Policy,
@@ -61,6 +64,9 @@ SecretRequestCallback = Callable[[dict[str, Any]], Any]
 ActivityCallback = Callable[[dict[str, Any]], Any]
 
 LOG = logging.getLogger(__name__)
+
+#: Bookmark ids are local keys (not paths); the same shape the bridge's deterministic ids use.
+_BOOKMARK_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
 
 
 class VaultSession:
@@ -2781,6 +2787,546 @@ class VaultSession:
             "count": len(deleted),
         }
 
+    # ------------------------------------------------------------ browser data
+    @staticmethod
+    def _bookmark_id_or_generated(bookmark_id: Any) -> str:
+        """Validate a caller-supplied bookmark id or mint a fresh one."""
+        if bookmark_id is None:
+            return f"bm_{now_ms()}_{secrets.token_hex(2)}"
+        if (
+            not isinstance(bookmark_id, str)
+            or not _BOOKMARK_ID_RE.match(bookmark_id)
+        ):
+            raise BadRequest("invalid_bookmark_id")
+        return bookmark_id
+
+    @staticmethod
+    def _validate_bookmark_id(bookmark_id: Any) -> str:
+        """Validate an existing bookmark id (str, 1..120 characters)."""
+        if (
+            not isinstance(bookmark_id, str)
+            or not (1 <= len(bookmark_id) <= 120)
+        ):
+            raise BadRequest("invalid_bookmark_id")
+        return bookmark_id
+
+    @staticmethod
+    def _optional_filter_ms(value: Any, *, param: str) -> int | None:
+        """Coerce an optional history timestamp filter to an int or raise."""
+        if value is None or value == "":
+            return None
+        if isinstance(value, bool):
+            raise BadRequest("invalid_timestamp", details={"param": param})
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            raise BadRequest("invalid_timestamp", details={"param": param}) from None
+
+    def save_bookmark(
+        self,
+        *,
+        url: Any,
+        title: Any,
+        description: Any = "",
+        category: Any = "",
+        bookmark_id: Any = None,
+        source: Any = "",
+        actor: str = SOURCE_UI,
+        emit_op: bool = True,
+    ) -> dict[str, Any]:
+        """Create or update an encrypted bookmark; existing created_at/source survive."""
+        self._require_unlocked()
+        self._require_writable("save_bookmark")
+        norm_url = browser_data.normalize_bookmark_url(url)
+        norm_title = browser_data.normalize_bookmark_title(title)
+        norm_description = browser_data.normalize_bookmark_description(description)
+        norm_category = browser_data.normalize_bookmark_category(category)
+        bid = self._bookmark_id_or_generated(bookmark_id)
+        existing = (
+            None if bookmark_id is None else self.store.get_bookmark(bid)
+        )
+        created = existing is None
+        moment = now_ms()
+        created_at = int(existing["created_at"]) if existing is not None else moment
+        norm_source = (
+            str(existing["source"] or "")
+            if existing is not None
+            else ("" if source is None else str(source))
+        )
+        record = {
+            "bookmark_id": bid,
+            "url": norm_url,
+            "title": norm_title,
+            "description": norm_description,
+            "category": norm_category,
+            "source": norm_source,
+            "created_at": created_at,
+            "updated_at": moment,
+        }
+        saved = self.store.upsert_bookmark(record)
+        self.flush()
+        if emit_op:
+            self._journal_op(
+                "bookmark",
+                f"bookmarks/{bid}",
+                bump=False,
+                action="upsert",
+                bookmark_id=bid,
+                sealed=self._seal_note(
+                    json.dumps(record, ensure_ascii=False, sort_keys=True)
+                ),
+            )
+        self._log(
+            source=actor,
+            tool="save_bookmark",
+            target_path=f"bookmarks/{bid}",
+            outcome="allow",
+        )
+        self._emit_activity(
+            kind="write",
+            tool="save_bookmark",
+            path=f"bookmarks/{bid}",
+            sensitivity="normal",
+            outcome="allow",
+        )
+        return {"bookmark": saved, "created": created}
+
+    def delete_bookmark(
+        self,
+        bookmark_id: Any,
+        *,
+        actor: str = SOURCE_UI,
+        emit_op: bool = True,
+    ) -> dict[str, Any]:
+        """Delete an encrypted bookmark; a missing row is simply ``deleted: False``."""
+        self._require_unlocked()
+        self._require_writable("delete_bookmark")
+        bid = self._validate_bookmark_id(bookmark_id)
+        removed = self.store.delete_bookmark(bid)
+        if not removed:
+            return {"deleted": False}
+        self.flush()
+        if emit_op:
+            self._journal_op(
+                "bookmark",
+                f"bookmarks/{bid}",
+                bump=False,
+                action="delete",
+                bookmark_id=bid,
+            )
+        self._log(
+            source=actor,
+            tool="delete_bookmark",
+            target_path=f"bookmarks/{bid}",
+            outcome="allow",
+        )
+        self._emit_activity(
+            kind="delete",
+            tool="delete_bookmark",
+            path=f"bookmarks/{bid}",
+            sensitivity="normal",
+            outcome="allow",
+        )
+        return {"deleted": True}
+
+    def list_bookmarks(
+        self,
+        query: Any = "",
+        category: Any = None,
+        sort: str = "updated_desc",
+        limit: Any = 100,
+        offset: Any = 0,
+    ) -> dict[str, Any]:
+        """List bookmarks filtered by text/category and sorted, with pagination and facets."""
+        self._require_unlocked()
+        if sort not in browser_data.BOOKMARK_SORTS:
+            raise BadRequest("invalid_sort")
+        if category is not None and not isinstance(category, str):
+            raise BadRequest("invalid_field", details={"field": "category"})
+        try:
+            lim = max(1, min(int(limit), 500))
+        except (TypeError, ValueError):
+            raise BadRequest("invalid_limit") from None
+        try:
+            off = max(0, int(offset))
+        except (TypeError, ValueError):
+            raise BadRequest("invalid_offset") from None
+        query_text = query if isinstance(query, str) else ""
+        all_rows = self.store.all_bookmarks()
+        if category is None:
+            want_category: str | None = None
+        else:
+            want_category = browser_data.fold(category)
+        matched: list[dict[str, Any]] = []
+        for row in all_rows:
+            if want_category is not None:
+                row_category = browser_data.fold(str(row.get("category") or ""))
+                if want_category == "":
+                    if row_category != "":
+                        continue
+                elif row_category != want_category:
+                    continue
+            if not browser_data.matches_query(
+                query_text,
+                row.get("title", ""),
+                row.get("url", ""),
+                row.get("description", ""),
+            ):
+                continue
+            matched.append(row)
+        if sort == "title_asc":
+            matched.sort(
+                key=lambda row: (
+                    browser_data.fold(str(row.get("title") or "")),
+                    -int(row.get("updated_at") or 0),
+                    str(row.get("id") or ""),
+                )
+            )
+        elif sort == "created_desc":
+            matched.sort(
+                key=lambda row: (
+                    -int(row.get("created_at") or 0),
+                    str(row.get("id") or ""),
+                )
+            )
+        else:
+            matched.sort(
+                key=lambda row: (
+                    -int(row.get("updated_at") or 0),
+                    str(row.get("id") or ""),
+                )
+            )
+        counts: dict[str, int] = {}
+        uncategorized = 0
+        for row in all_rows:
+            name = str(row.get("category") or "")
+            if not name.strip():
+                uncategorized += 1
+                continue
+            counts[name] = counts.get(name, 0) + 1
+        categories = [
+            {"name": name, "count": count}
+            for name, count in sorted(
+                counts.items(), key=lambda item: (browser_data.fold(item[0]), item[0])
+            )
+        ]
+        return {
+            "bookmarks": matched[off : off + lim],
+            "total": len(matched),
+            "categories": categories,
+            "uncategorized": uncategorized,
+        }
+
+    def record_history(
+        self,
+        entries: Any,
+        *,
+        source: Any = "",
+        actor: str = SOURCE_UI,
+        emit_op: bool = True,
+    ) -> int:
+        """Merge browser-history entries; invalid items are skipped, returns written count."""
+        self._require_unlocked()
+        self._require_writable("record_history")
+        if not isinstance(entries, list):
+            raise BadRequest("invalid_entries")
+        moment = now_ms()
+        norm_source = "" if source is None else str(source)
+        written: list[dict[str, Any]] = []
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            try:
+                url = browser_data.normalize_history_url(item.get("url"))
+            except VaultError:
+                continue
+            raw_visited = item.get("visited_at")
+            if raw_visited is None or raw_visited == "":
+                continue
+            try:
+                visited_at = chats_mod.parse_timestamp(raw_visited)
+            except VaultError:
+                continue
+            if visited_at <= 0:
+                continue
+            raw_updated = item.get("updated_at")
+            if raw_updated is None or raw_updated == "":
+                updated_at = moment
+            else:
+                try:
+                    updated_at = chats_mod.parse_timestamp(raw_updated)
+                except VaultError:
+                    continue
+                if updated_at <= 0:
+                    continue
+            title = browser_data.normalize_history_title(item.get("title"))
+            visit_count = browser_data.normalize_visit_count(item.get("visit_count"))
+            record = {
+                "url": url,
+                "title": title,
+                "visited_at": visited_at,
+                "visit_count": visit_count,
+                "source": norm_source,
+                "created_at": moment,
+                "updated_at": updated_at,
+            }
+            self.store.upsert_history_entry(record)
+            written.append(
+                {
+                    "url": url,
+                    "title": title,
+                    "visited_at": visited_at,
+                    "visit_count": visit_count,
+                    "source": norm_source,
+                    "updated_at": updated_at,
+                }
+            )
+        if not written:
+            return 0
+        self.flush()
+        if emit_op:
+            self._journal_op(
+                "webhistory",
+                "browser/history",
+                bump=False,
+                sealed=self._seal_note(
+                    json.dumps(
+                        {"entries": written, "removed": []},
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    )
+                ),
+            )
+        self._log(
+            source=actor,
+            tool="record_history",
+            target_path="browser/history",
+            outcome="allow",
+        )
+        self._emit_activity(
+            kind="write",
+            tool="record_history",
+            path="browser/history",
+            sensitivity="normal",
+            outcome="allow",
+        )
+        return len(written)
+
+    def list_history(
+        self,
+        query: Any = "",
+        from_ms: Any = None,
+        to_ms: Any = None,
+        limit: Any = 100,
+        offset: Any = 0,
+    ) -> dict[str, Any]:
+        """List browser-history rows with text/time filters and pagination."""
+        self._require_unlocked()
+        query_text = query if isinstance(query, str) else ""
+        lower = self._optional_filter_ms(from_ms, param="from")
+        upper = self._optional_filter_ms(to_ms, param="to")
+        try:
+            lim = max(1, min(int(limit), 500))
+        except (TypeError, ValueError):
+            raise BadRequest("invalid_limit") from None
+        try:
+            off = max(0, int(offset))
+        except (TypeError, ValueError):
+            raise BadRequest("invalid_offset") from None
+        matched: list[dict[str, Any]] = []
+        for row in self.store.all_history():
+            visited_at = int(row["visited_at"])
+            if lower is not None and visited_at < lower:
+                continue
+            if upper is not None and visited_at > upper:
+                continue
+            if not browser_data.matches_query(
+                query_text, row.get("title", ""), row.get("url", "")
+            ):
+                continue
+            matched.append(
+                {
+                    "url": row["url"],
+                    "title": row["title"],
+                    "visited_at": visited_at,
+                    "visit_count": int(row["visit_count"]),
+                    "source": row["source"],
+                }
+            )
+        total = len(matched)
+        return {"entries": matched[off : off + lim], "total": total}
+
+    def delete_history(
+        self,
+        url: Any,
+        *,
+        actor: str = SOURCE_UI,
+        emit_op: bool = True,
+    ) -> dict[str, Any]:
+        """Delete one browser-history row and record the removal op."""
+        self._require_unlocked()
+        self._require_writable("delete_history")
+        if (
+            not isinstance(url, str)
+            or not url.strip()
+            or len(url) > 4096
+        ):
+            raise BadRequest("history_url_invalid")
+        clean_url = url.strip()
+        removed = self.store.delete_history_entry(clean_url)
+        if not removed:
+            return {"deleted": False}
+        self.flush()
+        if emit_op:
+            self._journal_op(
+                "webhistory",
+                "browser/history",
+                bump=False,
+                sealed=self._seal_note(
+                    json.dumps(
+                        {
+                            "entries": [],
+                            "removed": [
+                                {"url": clean_url, "updated_at": now_ms()}
+                            ],
+                        },
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    )
+                ),
+            )
+        self._log(
+            source=actor,
+            tool="delete_history",
+            target_path="browser/history",
+            outcome="allow",
+        )
+        self._emit_activity(
+            kind="delete",
+            tool="delete_history",
+            path="browser/history",
+            sensitivity="normal",
+            outcome="allow",
+        )
+        return {"deleted": True}
+
+    def clear_history(
+        self,
+        before_ms: Any = None,
+        *,
+        actor: str = SOURCE_UI,
+        emit_op: bool = True,
+    ) -> dict[str, Any]:
+        """Clear all (or older-than-``before_ms``) history rows and record the op."""
+        self._require_unlocked()
+        self._require_writable("clear_history")
+        before = None
+        if before_ms is not None and before_ms != "":
+            if isinstance(before_ms, bool):
+                raise BadRequest("invalid_timestamp", details={"param": "before"})
+            try:
+                before = int(before_ms)
+            except (TypeError, ValueError):
+                raise BadRequest(
+                    "invalid_timestamp", details={"param": "before"}
+                ) from None
+        removed_urls = self.store.clear_history(before)
+        if not removed_urls:
+            return {"removed": 0}
+        self.flush()
+        if emit_op:
+            moment = now_ms()
+            if before is None:
+                payload: dict[str, Any] = {
+                    "entries": [],
+                    "remove_all": True,
+                    "updated_at": moment,
+                }
+            else:
+                payload = {
+                    "entries": [],
+                    "removed": [
+                        {"url": url, "updated_at": moment} for url in removed_urls
+                    ],
+                }
+            self._journal_op(
+                "webhistory",
+                "browser/history",
+                bump=False,
+                sealed=self._seal_note(
+                    json.dumps(payload, ensure_ascii=False, sort_keys=True)
+                ),
+            )
+        self._log(
+            source=actor,
+            tool="clear_history",
+            target_path="browser/history",
+            outcome="allow",
+        )
+        self._emit_activity(
+            kind="delete",
+            tool="clear_history",
+            path="browser/history",
+            sensitivity="normal",
+            outcome="allow",
+        )
+        return {"removed": len(removed_urls)}
+
+    def sync_hermes_bookmarks(
+        self,
+        bookmarks: list[dict[str, Any]],
+        remove: list[str],
+        *,
+        actor: str = SOURCE_BROWSER,
+    ) -> dict[str, Any]:
+        """Upsert/remove Hermes-synced bookmarks, preserving vault-side descriptions."""
+        self._require_unlocked()
+        self._require_writable("sync_bookmarks")
+        if not isinstance(bookmarks, list):
+            bookmarks = []
+        if not isinstance(remove, list):
+            remove = []
+        upserted = 0
+        removed = 0
+        for item in bookmarks:
+            if not isinstance(item, dict):
+                continue
+            url = item.get("url")
+            title = item.get("title")
+            category = item.get("category", "")
+            existing = self.store.find_bookmark_by_source(
+                "hermes-browser", str(url)
+            )
+            if existing is not None:
+                self.save_bookmark(
+                    bookmark_id=existing["id"],
+                    url=url,
+                    title=title,
+                    description=existing["description"],
+                    category=category,
+                    actor=actor,
+                )
+            else:
+                self.save_bookmark(
+                    bookmark_id=browser_data.hermes_bookmark_id(str(url)),
+                    url=url,
+                    title=title,
+                    description="",
+                    category=category,
+                    source="hermes-browser",
+                    actor=actor,
+                )
+            upserted += 1
+        for url in remove:
+            if not isinstance(url, str):
+                continue
+            existing = self.store.find_bookmark_by_source("hermes-browser", url)
+            if existing is not None:
+                result = self.delete_bookmark(existing["id"], actor=actor)
+                if result.get("deleted"):
+                    removed += 1
+        return {"upserted": upserted, "removed": removed}
+
     # ---------------------------------------------------------------------- search
     def search_filenames(
         self,
@@ -2931,8 +3477,55 @@ class VaultSession:
         conflict); a learning mark is personal study bookkeeping, so it never conflicts.
         """
         kind = str(op.get("kind") or "")
-        if kind not in ("note", "learning", "chat"):
+        if kind not in ("note", "learning", "chat", "bookmark", "webhistory"):
             return None
+        if kind == "bookmark":
+            payload = dict(op.get("payload") or {})
+            bookmark_id = str(payload.get("bookmark_id") or "")
+            if not bookmark_id:
+                return "applied"
+            if str(payload.get("action") or "upsert") == "delete":
+                self.store.delete_bookmark(bookmark_id)
+                self.flush()
+                return "applied"
+            record = json.loads(self._open_note(payload.get("sealed") or {}))
+            self.store.upsert_bookmark(record)
+            self.flush()
+            return "applied"
+        if kind == "webhistory":
+            payload = dict(op.get("payload") or {})
+            data = json.loads(self._open_note(payload.get("sealed") or {}))
+            for entry in data.get("entries", []):
+                if not isinstance(entry, dict):
+                    continue
+                url = str(entry.get("url") or "")
+                if not url:
+                    continue
+                incoming_updated = int(entry.get("updated_at") or 0)
+                existing = self.store.get_history_entry(url)
+                if existing is not None and int(existing["updated_at"]) > incoming_updated:
+                    continue
+                self.store.upsert_history_entry(entry)
+            for removed in data.get("removed", []):
+                if not isinstance(removed, dict):
+                    continue
+                url = str(removed.get("url") or "")
+                if not url:
+                    continue
+                existing = self.store.get_history_entry(url)
+                if (
+                    existing is not None
+                    and int(existing["updated_at"])
+                    <= int(removed.get("updated_at") or 0)
+                ):
+                    self.store.delete_history_entry(url)
+            if data.get("remove_all"):
+                cutoff = int(data.get("updated_at") or 0)
+                for row in self.store.all_history():
+                    if int(row["updated_at"]) <= cutoff:
+                        self.store.delete_history_entry(str(row["url"]))
+            self.flush()
+            return "applied"
         if kind == "chat":
             payload = dict(op.get("payload") or {})
             chat_id = str(payload.get("chat_id") or "")

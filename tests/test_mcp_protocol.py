@@ -134,6 +134,35 @@ class MCPProtocolTest(unittest.TestCase):
         """ping returns an empty result object."""
         self.assertEqual(self.proc.request("ping", id=7)["result"], {})
 
+    def test_tool_schema_types_are_not_arrays(self) -> None:
+        """No schema property uses a list-valued ``type`` (Gemini API rejects it)."""
+        from vault.api.mcp_server import _wire_tools
+
+        def walk(node: object, trail: str) -> list[str]:
+            bad: list[str] = []
+            if not isinstance(node, dict):
+                return bad
+            if isinstance(node.get("type"), list):
+                bad.append(f"{trail}.type={node['type']!r}")
+            properties = node.get("properties")
+            if isinstance(properties, dict):
+                for name, schema in properties.items():
+                    bad.extend(walk(schema, f"{trail}.properties.{name}"))
+            items = node.get("items")
+            if isinstance(items, dict):
+                bad.extend(walk(items, f"{trail}.items"))
+            elif isinstance(items, list):
+                for index, item in enumerate(items):
+                    bad.extend(walk(item, f"{trail}.items[{index}]"))
+            return bad
+
+        violations: list[str] = []
+        for tool in _wire_tools():
+            violations.extend(walk(tool.get("inputSchema", {}), tool["name"]))
+        self.assertEqual(
+            violations, [], f"array-valued type rejected by Gemini: {violations}"
+        )
+
     def test_tools_list_exact(self) -> None:
         """tools/list returns exactly the tools from SPEC/02 §4.1 with schemas."""
         tools = self.proc.request("tools/list", id=1)["result"]["tools"]

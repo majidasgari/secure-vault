@@ -70,6 +70,14 @@ MUTATING_METHODS = frozenset(
         "vault.chat_append",
         "vault.chat_delete",
         "vault.chat_delete_many",
+        "vault.bookmark_save",
+        "vault.bookmark_delete",
+        "vault.history_delete",
+        "vault.history_clear",
+        "vault.browser_sync_history",
+        "vault.browser_sync_bookmarks",
+        "vault.browser_sync_chats",
+        "vault.browser_sync_now",
     }
 )
 
@@ -629,6 +637,39 @@ class WebAPI:
             "vault.browser_note_save", self._note_payload(payload)
         )
 
+    # --------------------------------------------------------------------- /api/sync
+    def sync_history(self, payload: Any) -> Response:
+        """Merge one browser-history batch from the Hermes bridge (browser token only)."""
+        return self._sync_call(
+            "vault.browser_sync_history",
+            self._sync_payload(payload, ("entries",)),
+        )
+
+    def sync_bookmarks(self, payload: Any) -> Response:
+        """Merge bookmarks and removals from the Hermes bridge (browser token only)."""
+        return self._sync_call(
+            "vault.browser_sync_bookmarks",
+            self._sync_payload(payload, ("bookmarks", "remove")),
+        )
+
+    def sync_chats(self, payload: Any) -> Response:
+        """Merge chat logs from the Hermes bridge (browser token only)."""
+        return self._sync_call(
+            "vault.browser_sync_chats",
+            self._sync_payload(payload, ("chats",)),
+        )
+
+    def sync_vault_now(self, payload: Any) -> Response:
+        """Ask for one background journal sync (browser token only)."""
+        return self._sync_call("vault.browser_sync_now", {})
+
+    @staticmethod
+    def _sync_payload(payload: Any, keys: tuple[str, ...]) -> dict[str, Any]:
+        """Whitelist the sync fields; the bridge validates their concrete types."""
+        if not isinstance(payload, dict):
+            return {}
+        return {key: payload[key] for key in keys if key in payload}
+
     @staticmethod
     def _note_payload(payload: Any) -> dict[str, Any]:
         """Take the quick-note fields from ``payload``; unknown keys are ignored.
@@ -734,6 +775,10 @@ class WebAPI:
             params,
             announce_change=(method == "vault.browser_note_save"),
         )
+
+    def _sync_call(self, method: str, params: dict[str, Any]) -> Response:
+        """Dispatch one browser-role sync call, announcing the write to the SPA."""
+        return self._autofill_call(method, params, announce_change=True)
 
     # --------------------------------------------------------- /api/session/unlock
     def unlock(self, payload: Any, ip: str) -> Response:

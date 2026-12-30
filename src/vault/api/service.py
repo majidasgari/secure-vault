@@ -278,7 +278,7 @@ class Service:
         if not isinstance(params, dict):
             raise BadRequest("params_must_be_object")
         route = self._ROUTES.get(method)
-        target = self._target_path(params)
+        target = self._target_path(params, method)
         with self._lock:
             if route is None:
                 self._log(
@@ -362,16 +362,21 @@ class Service:
             pass
 
     @staticmethod
-    def _target_path(params: dict) -> str | None:
+    def _target_path(params: dict, method: str | None = None) -> str | None:
         """Pick the most relevant target path from a params mapping."""
         for key in ("path", "src", "target"):
             value = params.get(key)
             if isinstance(value, str) and value:
                 return value
+        prefix = (
+            "bookmarks"
+            if method in ("vault.bookmark_save", "vault.bookmark_delete")
+            else "chats"
+        )
         for key in ("id", "chat_id"):
             value = params.get(key)
             if isinstance(value, str) and value:
-                return f"chats/{value}"
+                return f"{prefix}/{value}"
         return None
 
     @staticmethod
@@ -1644,6 +1649,84 @@ class Service:
         ids = self._require(params, "ids")
         return self.session.delete_chats(ids, actor=role)
 
+    # --------------------------------------------------------------- browser data
+    def _h_bookmark_list(self, params: dict, role: str, session_id: str) -> dict:
+        """List encrypted bookmarks with text/category filters and facets."""
+        category = params.get("category") if "category" in params else None
+        limit = params.get("limit", 100)
+        offset = params.get("offset", 0)
+        return self.session.list_bookmarks(
+            query=_text_or_empty(params.get("query")),
+            category=category,
+            sort=str(params.get("sort") or "updated_desc"),
+            limit=100 if limit is None else limit,
+            offset=0 if offset is None else offset,
+        )
+
+    def _h_bookmark_save(self, params: dict, role: str, session_id: str) -> dict:
+        """Create or update one encrypted bookmark."""
+        url = self._text(self._require(params, "url"), param="url")
+        title = self._text(self._require(params, "title"), param="title")
+        bookmark_id = params.get("id") or params.get("bookmark_id")
+        return self.session.save_bookmark(
+            url=url,
+            title=title,
+            description=params.get("description", ""),
+            category=params.get("category", ""),
+            bookmark_id=bookmark_id,
+            actor=role,
+        )
+
+    def _h_bookmark_delete(self, params: dict, role: str, session_id: str) -> dict:
+        """Delete one encrypted bookmark by id."""
+        raw = params.get("id")
+        if raw is None or raw == "":
+            raw = params.get("bookmark_id")
+        if not isinstance(raw, str) or not raw.strip():
+            raise BadRequest("missing_param", details={"param": "id"})
+        return self.session.delete_bookmark(raw, actor=role)
+
+    def _h_history_list(self, params: dict, role: str, session_id: str) -> dict:
+        """List browser history with text/time filters and pagination."""
+        limit = params.get("limit", 100)
+        offset = params.get("offset", 0)
+        return self.session.list_history(
+            query=_text_or_empty(params.get("query")),
+            from_ms=params.get("from"),
+            to_ms=params.get("to"),
+            limit=100 if limit is None else limit,
+            offset=0 if offset is None else offset,
+        )
+
+    def _h_history_delete(self, params: dict, role: str, session_id: str) -> dict:
+        """Delete one browser-history URL."""
+        url = self._text(self._require(params, "url"), param="url")
+        return self.session.delete_history(url, actor=role)
+
+    def _h_history_clear(self, params: dict, role: str, session_id: str) -> dict:
+        """Clear all (or older-than-``before``) browser history."""
+        return self.session.clear_history(
+            before_ms=params.get("before"), actor=role
+        )
+
+    def _h_browser_sync_history(self, params: dict, role: str, session_id: str) -> dict:
+        """Merge one batch of browser-history entries from the Hermes bridge."""
+        return self._require_browser().sync_history(params.get("entries"))
+
+    def _h_browser_sync_bookmarks(self, params: dict, role: str, session_id: str) -> dict:
+        """Merge one batch of Hermes bookmarks (and removals) from the bridge."""
+        return self._require_browser().sync_bookmarks(
+            params.get("bookmarks"), params.get("remove")
+        )
+
+    def _h_browser_sync_chats(self, params: dict, role: str, session_id: str) -> dict:
+        """Merge one batch of Hermes chat logs from the bridge."""
+        return self._require_browser().sync_chats(params.get("chats"))
+
+    def _h_browser_sync_now(self, params: dict, role: str, session_id: str) -> dict:
+        """Ask the bridge to start a background journal sync, if none is running."""
+        return self._require_browser().sync_now()
+
     # ------------------------------------------------------------------- routing
     _ROUTES: dict[str, tuple[Any, frozenset[str]]] = {
         "vault.status": (_h_status, _BOTH),
@@ -1723,6 +1806,12 @@ class Service:
         "vault.chat_search": (_h_chat_search, _BOTH),
         "vault.chat_delete": (_h_chat_delete, _BOTH),
         "vault.chat_delete_many": (_h_chat_delete_many, _BOTH),
+        "vault.bookmark_list": (_h_bookmark_list, _BOTH),
+        "vault.bookmark_save": (_h_bookmark_save, _BOTH),
+        "vault.bookmark_delete": (_h_bookmark_delete, _BOTH),
+        "vault.history_list": (_h_history_list, _BOTH),
+        "vault.history_delete": (_h_history_delete, _BOTH),
+        "vault.history_clear": (_h_history_clear, _BOTH),
         "vault.recent": (_h_recent, _BOTH),
         "vault.tree": (_h_tree, _UI_ONLY),
         "vault.all_tags": (_h_all_tags, _BOTH),
@@ -1744,6 +1833,10 @@ class Service:
         "vault.browser_save": (_h_browser_save, _BROWSER_ONLY),
         "vault.browser_folders": (_h_browser_folders, _BROWSER_ONLY),
         "vault.browser_note_save": (_h_browser_note_save, _BROWSER_ONLY),
+        "vault.browser_sync_history": (_h_browser_sync_history, _BROWSER_ONLY),
+        "vault.browser_sync_bookmarks": (_h_browser_sync_bookmarks, _BROWSER_ONLY),
+        "vault.browser_sync_chats": (_h_browser_sync_chats, _BROWSER_ONLY),
+        "vault.browser_sync_now": (_h_browser_sync_now, _BROWSER_ONLY),
     }
 
 

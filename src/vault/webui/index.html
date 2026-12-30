@@ -183,6 +183,10 @@
             <span data-i18n="chats.title"></span>
             <span id="chats-nav-count" class="nav-count" hidden></span>
           </button>
+          <button type="button" class="nav-item" data-nav="browser">
+            <span class="nav-ic" data-icon="globe" aria-hidden="true"></span>
+            <span data-i18n="browser.title"></span>
+          </button>
           <button type="button" class="nav-item" data-nav="tags">
             <span class="nav-ic" data-icon="tag" aria-hidden="true"></span>
             <span data-i18n="web.tags_heading"></span>
@@ -196,7 +200,7 @@
             <span class="nav-ic" data-icon="search" aria-hidden="true"></span>
             <span data-i18n="web.search"></span>
           </button>
-          <button type="button" class="nav-item" data-nav="learn">
+          <button id="btn-learn" type="button" class="nav-item" data-nav="learn">
             <span class="nav-ic" data-icon="learn" aria-hidden="true"></span>
             <span data-i18n="learn.title"></span>
             <span id="learn-count" class="nav-count" hidden></span>
@@ -458,6 +462,79 @@
             <div id="chat-detail-tags" class="chips"></div>
           </div>
           <div id="chat-messages" class="chat-thread"></div>
+        </div>
+
+        <div id="view-browser" class="view-pane browser-view" hidden>
+          <div class="view-head browser-head">
+            <nav class="breadcrumbs">
+              <span class="crumb" data-i18n="browser.title"></span>
+              <span class="crumb-sep">/</span>
+              <span class="crumb current" id="browser-crumb" dir="auto"></span>
+            </nav>
+            <span id="browser-total" class="meta muted"></span>
+            <span class="spacer"></span>
+            <button id="btn-browser-clear-history" type="button" class="chats-clear-filters" hidden
+                    data-i18n="browser.clear_all"></button>
+            <button id="btn-bookmark-new" type="button" class="primary chats-new-btn" hidden>
+              <span class="nav-ic" data-icon="plus" aria-hidden="true"></span>
+              <span data-i18n="browser.new"></span>
+            </button>
+          </div>
+          <div class="browser-tabs" role="tablist">
+            <button id="tab-bookmarks" class="browser-tab" type="button" role="tab"
+                    data-i18n="browser.tab_bookmarks"></button>
+            <button id="tab-history" class="browser-tab" type="button" role="tab"
+                    data-i18n="browser.tab_history"></button>
+          </div>
+          <div id="browser-bookmarks-pane" class="browser-pane">
+            <div class="chats-panel">
+              <div class="chats-search-row">
+                <form id="bookmarks-search-form" class="search-box" role="search">
+                  <span class="search-box__icon nav-ic" data-icon="search" aria-hidden="true"></span>
+                  <input id="bookmarks-search" type="search" dir="auto" autocomplete="off"
+                         data-i18n-placeholder="browser.search_bookmarks_ph">
+                </form>
+                <select id="bookmarks-category" class="chat-filter-select"
+                        data-i18n-title="browser.category_label" data-i18n-aria="browser.category_label"></select>
+                <select id="bookmarks-sort" class="chat-filter-select"
+                        data-i18n-title="browser.sort_label" data-i18n-aria="browser.sort_label">
+                  <option value="updated_desc" data-i18n="browser.sort_updated_desc"></option>
+                  <option value="created_desc" data-i18n="browser.sort_created_desc"></option>
+                  <option value="title_asc" data-i18n="browser.sort_title_asc"></option>
+                </select>
+              </div>
+            </div>
+            <p id="bookmarks-empty" class="muted chats-empty" data-i18n="browser.bookmarks_empty" hidden></p>
+            <ul id="bookmarks-list" class="bm-list" role="list"></ul>
+            <div id="bookmarks-pagination" class="chats-pagination" hidden>
+              <span id="bookmarks-page-info" class="chats-page-info muted"></span>
+              <div id="bookmarks-page-controls" class="chats-page-controls"></div>
+            </div>
+          </div>
+          <div id="browser-history-pane" class="browser-pane" hidden>
+            <div class="chats-panel">
+              <div class="chats-search-row">
+                <form id="history-search-form" class="search-box" role="search">
+                  <span class="search-box__icon nav-ic" data-icon="search" aria-hidden="true"></span>
+                  <input id="history-search" type="search" dir="auto" autocomplete="off"
+                         data-i18n-placeholder="browser.search_history_ph">
+                </form>
+                <select id="history-range" class="chat-filter-select"
+                        data-i18n-title="browser.range_label" data-i18n-aria="browser.range_label">
+                  <option value="" data-i18n="browser.range_all"></option>
+                  <option value="today" data-i18n="browser.range_today"></option>
+                  <option value="7d" data-i18n="browser.range_7d"></option>
+                  <option value="30d" data-i18n="browser.range_30d"></option>
+                </select>
+              </div>
+            </div>
+            <p id="history-empty" class="muted chats-empty" data-i18n="browser.history_empty" hidden></p>
+            <div id="history-list" class="hist-list"></div>
+            <div id="history-pagination" class="chats-pagination" hidden>
+              <span id="history-page-info" class="chats-page-info muted"></span>
+              <div id="history-page-controls" class="chats-page-controls"></div>
+            </div>
+          </div>
         </div>
 
         <div id="view-folder" class="view-pane" hidden>

@@ -1824,10 +1824,9 @@ class EmojiSpaTest(unittest.TestCase):
         self.assertIn('className = "row-icon"', body)
         self.assertIn("entry.emoji", body)
 
-    def test_the_note_and_tree_rows_carry_the_label(self) -> None:
-        """Files and tree nodes render it as their own span, beside the name."""
+    def test_the_note_and_folder_rows_carry_the_label(self) -> None:
+        """Files and note rows render it as their own span, beside the name."""
         self.assertIn("emojiSpan(entry)", self._function("renderFolderView"))
-        self.assertIn("emojiSpan(node)", self._function("buildTreeRow"))
         self.assertIn("emojiSpan(hit)", self._function("renderSearchResults"))
         self.assertIn("emojiSpan(state.file)", self._function("renderNoteView"))
 
@@ -2398,6 +2397,173 @@ class ChatSpaTest(unittest.TestCase):
         self.assertIn("#view-chats > *, #view-chat > *", self.css)
 
 
+class BrowserSpaTest(unittest.TestCase):
+    """Static assertions for the browser (bookmarks + history) SPA section."""
 
+    def setUp(self) -> None:
+        self.html = (WEBUI_DIR / "index.html").read_text(encoding="utf-8")
+        self.js = (WEBUI_DIR / "app.js").read_text(encoding="utf-8")
+        self.css = (WEBUI_DIR / "styles.css").read_text(encoding="utf-8")
+
+    def test_browser_markup_and_nav_wiring(self) -> None:
+        for marker in (
+            'data-nav="browser"',
+            'data-icon="globe"',
+            'id="view-browser"',
+            'id="browser-crumb"',
+            'id="browser-total"',
+            'id="tab-bookmarks"',
+            'id="tab-history"',
+            'id="browser-bookmarks-pane"',
+            'id="browser-history-pane"',
+            'id="bookmarks-search-form"',
+            'id="bookmarks-search"',
+            'id="bookmarks-category"',
+            'id="bookmarks-sort"',
+            'id="bookmarks-empty"',
+            'id="bookmarks-list"',
+            'id="history-search-form"',
+            'id="history-search"',
+            'id="history-range"',
+            'id="history-empty"',
+            'id="history-list"',
+            'id="bookmarks-pagination"',
+            'id="bookmarks-page-info"',
+            'id="bookmarks-page-controls"',
+            'id="history-pagination"',
+            'id="history-page-info"',
+            'id="history-page-controls"',
+            'id="btn-bookmark-new"',
+            'id="btn-browser-clear-history"',
+        ):
+            self.assertIn(marker, self.html, marker)
+        self.assertNotIn('id="history-more"', self.html)
+        self.assertNotIn("browser.load_more", self.html)
+        for pager_class in ("chats-pagination", "chats-page-info", "chats-page-controls"):
+            self.assertIn(pager_class, self.html, pager_class)
+
+    def test_browser_routes_and_navigation(self) -> None:
+        self.assertIn('if (name === "browser") { openBrowser("bookmarks"); return; }',
+                      _spa_function(self.js, "navGo"))
+        self.assertIn('if (view === "browser") { active = "browser"; }',
+                      _spa_function(self.js, "markNav"))
+        route = _spa_function(self.js, "applyRoute")
+        self.assertIn('hash === "#/browser"', route)
+        self.assertIn('#/browser/history', route)
+        self.assertIn('loadBrowser(', route)
+        show = _spa_function(self.js, "showView")
+        self.assertIn('"browser"', show)
+        self.assertIn('"#/browser/"',
+                      _spa_function(self.js, "openBrowser"))
+
+    def test_browser_actions_use_the_vault_browser_methods(self) -> None:
+        for name in ("openBrowser", "loadBrowser", "openBookmarkDialog"):
+            self.assertIn(f"function {name}(", self.js)
+        for method in (
+            "vault.bookmark_list",
+            "vault.bookmark_save",
+            "vault.bookmark_delete",
+            "vault.history_list",
+            "vault.history_delete",
+            "vault.history_clear",
+        ):
+            self.assertIn(f'call("{method}"', self.js, method)
+        self.assertIn('showView("browser")', _spa_function(self.js, "loadBrowser"))
+        dialog = _spa_function(self.js, "openBookmarkDialog")
+        self.assertIn('id = "bm-title"', dialog)
+        self.assertIn('id = "bm-url"', dialog)
+        self.assertIn('id = "bm-desc"', dialog)
+        self.assertIn('id = "bm-category"', dialog)
+        self.assertIn('"bm-cat-list"', dialog)
+        history = _spa_function(self.js, "loadHistory")
+        self.assertIn('"vault.history_list"', history)
+        self.assertIn("offset", history)
+        self.assertIn("from", history)
+
+    def test_user_browser_data_is_rendered_as_text(self) -> None:
+        for name in (
+            "renderBookmarks",
+            "buildBookmarkCard",
+            "renderHistory",
+            "buildHistoryRow",
+            "openBookmarkDialog",
+            "renderBookmarkCategoryOptions",
+        ):
+            body = _spa_function(self.js, name)
+            self.assertNotIn("innerHTML", body, name)
+        self.assertIn("textContent", _spa_function(self.js, "buildBookmarkCard"))
+        self.assertIn("textContent", _spa_function(self.js, "buildHistoryRow"))
+        self.assertIn('setAttribute("rel", "noopener noreferrer")',
+                      _spa_function(self.js, "buildBookmarkCard"))
+        self.assertIn('setAttribute("rel", "noopener noreferrer")',
+                      _spa_function(self.js, "buildHistoryRow"))
+
+    def test_browser_links_only_follow_safe_http_urls(self) -> None:
+        safe = _spa_function(self.js, "safeHttpUrl")
+        self.assertIn("new URL(", safe)
+        self.assertIn('parsed.protocol === "http:"', safe)
+        self.assertIn('parsed.protocol === "https:"', safe)
+        for name, source in (
+            ("buildBookmarkCard", "bookmark.url"),
+            ("buildHistoryRow", "entry.url"),
+        ):
+            body = _spa_function(self.js, name)
+            self.assertIn(f"safeHttpUrl({source})", body, name)
+            self.assertIn('title.setAttribute("href", safeUrl)', body, name)
+            self.assertIn('createElement(safeUrl ? "a" : "span")', body, name)
+            self.assertIn("is-disabled", body, name)
+            self.assertNotIn(f'title.setAttribute("href", {source}', body, name)
+        self.assertIn(".bm-title.is-disabled", self.css)
+        self.assertIn(".hist-title.is-disabled", self.css)
+
+    def test_browser_list_params_are_explicit(self) -> None:
+        bookmarks = _spa_function(self.js, "loadBookmarks")
+        self.assertIn("category: b.category === null ? null", bookmarks)
+        self.assertIn("limit: pageSize", bookmarks)
+        self.assertIn("offset: (page - 1) * pageSize", bookmarks)
+        history = _spa_function(self.js, "loadHistory")
+        self.assertIn("from: from", history)
+        self.assertIn("to: null", history)
+        self.assertIn("limit: pageSize", history)
+        self.assertIn("offset: (page - 1) * pageSize", history)
+        self.assertNotIn("history-more", self.js)
+        self.assertNotIn("loadHistory(true)", self.js)
+        self.assertIn("var BOOKMARK_PAGE_SIZE = 50;", self.js)
+        self.assertIn("var HISTORY_PAGE_SIZE = 50;", self.js)
+        self.assertIn("bookmarksPage: 1", self.js)
+        self.assertIn("bookmarksPageSize: 50", self.js)
+        self.assertIn("historyPage: 1", self.js)
+        self.assertIn("historyPageSize: 50", self.js)
+        for name in ("renderBookmarksPager", "renderHistoryPager"):
+            body = _spa_function(self.js, name)
+            self.assertIn("chats.page_prev", body, name)
+            self.assertIn("chats.page_next", body, name)
+            self.assertIn("chats.page_info", body, name)
+        self.assertIn("content-visibility: auto", self.css)
+        self.assertIn("contain-intrinsic-size: auto 64px", self.css)
+
+    def test_browser_view_is_in_the_scrollable_view_rule(self) -> None:
+        self.assertRegex(
+            self.css,
+            r"#view-welcome,[^{]*#view-browser[^{]*\{\s*flex:\s*1 1 auto;\s*min-height:\s*0;\s*overflow:\s*auto;",
+        )
+
+    def test_api_errors_keep_the_server_message(self) -> None:
+        self.assertIn("this.message = message || code", _spa_function(self.js, "ApiError"))
+        self.assertIn("err.details || {}, err.message", _spa_function(self.js, "call"))
+        error_text = _spa_function(self.js, "errorText")
+        self.assertIn('state.catalogue["error." + err.message]', error_text)
+        self.assertLess(error_text.index("err.message"), error_text.index("err.code"))
+
+    def test_browser_css_contract(self) -> None:
+        for selector in (
+            ".bm-card",
+            ".browser-tab.active",
+            ".hist-day",
+            ".hist-row",
+            ".bm-cat--none",
+            "#view-browser > *",
+        ):
+            self.assertIn(selector, self.css, selector)
 
 

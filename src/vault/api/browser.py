@@ -49,6 +49,7 @@ from typing import Any, NamedTuple
 
 from .. import __version__
 from ..config import runtime_dir as default_runtime_dir
+from ..core import browser_data
 from ..core.credentials import (
     BROWSER_CATEGORY,
     CARD_CATEGORY,
@@ -94,6 +95,10 @@ class _NoteRate(NamedTuple):
 
 
 NOTE_RATE = _NoteRate(limit=30, window=60.0)
+SYNC_HISTORY_RATE = _NoteRate(limit=30, window=60.0)
+SYNC_BOOKMARKS_RATE = _NoteRate(limit=30, window=60.0)
+SYNC_CHATS_RATE = _NoteRate(limit=120, window=60.0)
+SYNC_NOW_RATE = _NoteRate(limit=6, window=300.0)
 
 #: Longest quick note the bridge accepts (characters, not bytes).
 NOTE_MAX_CHARS = 200_000
@@ -137,6 +142,10 @@ class BrowserBridge:
         check_limit: int = CHECKS_PER_MINUTE,
         save_limit: int = SAVES_PER_MINUTE,
         note_limit: int = NOTE_RATE.limit,
+        sync_history_limit: int = SYNC_HISTORY_RATE.limit,
+        sync_bookmarks_limit: int = SYNC_BOOKMARKS_RATE.limit,
+        sync_chats_limit: int = SYNC_CHATS_RATE.limit,
+        sync_now_limit: int = SYNC_NOW_RATE.limit,
         clock: Any = time.monotonic,
     ) -> None:
         """Bind the bridge to ``service``; nothing is created until :meth:`start`."""
@@ -151,11 +160,19 @@ class BrowserBridge:
         self.check_limit = max(1, int(check_limit))
         self.save_limit = max(1, int(save_limit))
         self.note_limit = max(1, int(note_limit))
+        self.sync_history_limit = max(1, int(sync_history_limit))
+        self.sync_bookmarks_limit = max(1, int(sync_bookmarks_limit))
+        self.sync_chats_limit = max(1, int(sync_chats_limit))
+        self.sync_now_limit = max(1, int(sync_now_limit))
         self._clock = clock
         self._reveals: deque[float] = deque()
         self._checks: deque[float] = deque()
         self._saves: deque[float] = deque()
         self._notes: deque[float] = deque()
+        self._sync_history: deque[float] = deque()
+        self._sync_bookmarks: deque[float] = deque()
+        self._sync_chats: deque[float] = deque()
+        self._sync_now: deque[float] = deque()
         self._lock = threading.RLock()
         self._started = False
         self.started_ms = 0
@@ -719,6 +736,181 @@ class BrowserBridge:
             "/" + logical, FILE_NOTE.format(host=page), source=SOURCE_BROWSER
         )
 
+    # --------------------------------------------------------------------- sync
+    def sync_history(self, entries: Any) -> dict[str, Any]:
+        """Merge a batch of browser-history entries (invalid items are skipped)."""
+        self._require_saving()
+        if not isinstance(entries, list):
+            raise BadRequest("invalid_batch")
+        if len(entries) > browser_data.MAX_SYNC_HISTORY_ENTRIES:
+            raise BadRequest("sync_too_large")
+        self._note(
+            self._sync_history,
+            self.sync_history_limit,
+            "too_many_sync",
+            SYNC_HISTORY_RATE.window,
+        )
+        valid: list[dict[str, Any]] = []
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            try:
+                url = browser_data.normalize_history_url(item.get("url"))
+            except VaultError:
+                continue
+            entry: dict[str, Any] = {
+                "url": url,
+                "title": browser_data.normalize_history_title(item.get("title")),
+            }
+            for key in ("visited_at", "visit_count", "updated_at"):
+                if key in item:
+                    entry[key] = item[key]
+            valid.append(entry)
+        with quiet_scan(self.session):
+            written = int(
+                self.session.record_history(valid, source=SOURCE_BROWSER)
+            )
+        return {"upserted": written, "skipped": len(entries) - written}
+
+    def sync_bookmarks(self, bookmarks: Any, remove: Any) -> dict[str, Any]:
+        """Merge Hermes bookmarks/removals; manual vault bookmarks are never touched."""
+        self._require_saving()
+        if bookmarks is None:
+            bookmarks = []
+        if remove is None:
+            remove = []
+        if not isinstance(bookmarks, list) or not isinstance(remove, list):
+            raise BadRequest("invalid_batch")
+        if (
+            len(bookmarks) > browser_data.MAX_SYNC_BOOKMARKS
+            or len(remove) > browser_data.MAX_SYNC_REMOVE
+        ):
+            raise BadRequest("sync_too_large")
+        self._note(
+            self._sync_bookmarks,
+            self.sync_bookmarks_limit,
+            "too_many_sync",
+            SYNC_BOOKMARKS_RATE.window,
+        )
+        valid: list[dict[str, Any]] = []
+        skipped = 0
+        for item in bookmarks:
+            if not isinstance(item, dict):
+                skipped += 1
+                continue
+            try:
+                url = browser_data.normalize_bookmark_url(item.get("url"))
+                title = browser_data.normalize_bookmark_title(item.get("title"))
+                category = browser_data.normalize_bookmark_category(
+                    item.get("category")
+                )
+            except VaultError:
+                skipped += 1
+                continue
+            valid.append({"url": url, "title": title, "category": category})
+        remove_urls = [
+            item.strip()
+            for item in remove
+            if isinstance(item, str) and item.strip()
+        ]
+        with quiet_scan(self.session):
+            result = self.session.sync_hermes_bookmarks(
+                valid, remove_urls, actor=SOURCE_BROWSER
+            )
+        return {
+            "upserted": int(result["upserted"]),
+            "removed": int(result["removed"]),
+            "skipped": skipped,
+        }
+
+    def sync_chats(self, chats: Any) -> dict[str, Any]:
+        """Merge up to ``MAX_SYNC_CHATS`` Hermes chats, isolating per-chat errors."""
+        self._require_saving()
+        if not isinstance(chats, list):
+            raise BadRequest("invalid_batch")
+        if len(chats) > browser_data.MAX_SYNC_CHATS:
+            raise BadRequest("sync_too_large")
+        if not chats:
+            raise BadRequest("invalid_batch")
+        self._note(
+            self._sync_chats,
+            self.sync_chats_limit,
+            "too_many_sync",
+            SYNC_CHATS_RATE.window,
+        )
+        total_chars = 0
+        for chat in chats:
+            if not isinstance(chat, dict):
+                continue
+            messages = chat.get("messages")
+            if not isinstance(messages, list):
+                continue
+            for message in messages:
+                if isinstance(message, dict) and isinstance(
+                    message.get("content"), str
+                ):
+                    total_chars += len(message["content"])
+                    if total_chars > browser_data.MAX_SYNC_CHAT_CHARS:
+                        raise BadRequest("sync_too_large")
+        saved = 0
+        skipped = 0
+        failed: list[dict[str, Any]] = []
+        with quiet_scan(self.session):
+            for chat in chats:
+                if not isinstance(chat, dict):
+                    skipped += 1
+                    continue
+                chat_id = chat.get("id")
+                try:
+                    self.session.save_chat(
+                        title=chat.get("title"),
+                        messages=chat.get("messages"),
+                        chat_time=chat.get("chat_time"),
+                        source=chat.get("source"),
+                        project=chat.get("project"),
+                        model=chat.get("model"),
+                        tags=chat.get("tags"),
+                        chat_id=chat_id,
+                        actor=SOURCE_BROWSER,
+                    )
+                except VaultError as exc:
+                    failed.append({"id": chat_id, "code": exc.code})
+                    continue
+                saved += 1
+        return {"saved": saved, "skipped": skipped, "failed": failed}
+
+    def sync_now(self) -> dict[str, Any]:
+        """Start one background journal sync unless one is running or throttled."""
+        self._require_usable()
+        if self.session.journal_sync_job().status().get("running"):
+            return {"started": False, "reason": "running"}
+        try:
+            self._note(
+                self._sync_now,
+                self.sync_now_limit,
+                "too_many_sync",
+                SYNC_NOW_RATE.window,
+            )
+        except PermissionDenied as exc:
+            if getattr(exc, "message", "") == "too_many_sync":
+                return {"started": False, "reason": "throttled"}
+            raise
+        threading.Thread(
+            target=self._run_sync_now, name="browser-sync-now", daemon=True
+        ).start()
+        return {"started": True, "reason": None}
+
+    def _run_sync_now(self) -> None:
+        """Worker loop for :meth:`sync_now` (runs outside the dispatch lock)."""
+        try:
+            while True:
+                result = self.session.sync_journal() or {}
+                if not result.get("more"):
+                    break
+            self.session.publish_reader_snapshot()
+        except Exception:  # noqa: BLE001 - a background sync must never crash the app
+            LOG.exception("browser-triggered sync failed")
+
     # ------------------------------------------------------------------ quick notes
     def folders(self) -> dict[str, Any]:
         """Return the folders a quick note may be filed into (metadata only).
@@ -924,6 +1116,10 @@ __all__ = [
     "NOTE_RATE",
     "REVEALS_PER_MINUTE",
     "SAVES_PER_MINUTE",
+    "SYNC_BOOKMARKS_RATE",
+    "SYNC_CHATS_RATE",
+    "SYNC_HISTORY_RATE",
+    "SYNC_NOW_RATE",
     "TOKEN_FILENAME",
     "quiet_scan",
 ]

@@ -118,6 +118,27 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts_chats USING fts5(
   title, body, thinking, source, project, tags, chat_id UNINDEXED,
   tokenize="unicode61 remove_diacritics 2"
 );
+CREATE TABLE IF NOT EXISTS bookmarks(
+  bookmark_id TEXT PRIMARY KEY,
+  url TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bookmarks_updated ON bookmarks(updated_at DESC);
+CREATE TABLE IF NOT EXISTS browser_history(
+  url TEXT PRIMARY KEY,
+  title TEXT NOT NULL DEFAULT '',
+  visited_at INTEGER NOT NULL,
+  visit_count INTEGER NOT NULL DEFAULT 1,
+  source TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_browser_history_visited ON browser_history(visited_at DESC);
 """
 
 
@@ -1023,6 +1044,217 @@ class SecureStore:
         self._dirty = True
         self._conn.commit()
         return len(rows)
+
+    # ------------------------------------------------------------------- bookmarks
+    @staticmethod
+    def _bookmark_row(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": str(row["bookmark_id"]),
+            "url": str(row["url"]),
+            "title": str(row["title"]),
+            "description": str(row["description"] or ""),
+            "category": str(row["category"] or ""),
+            "source": str(row["source"] or ""),
+            "created_at": int(row["created_at"]),
+            "updated_at": int(row["updated_at"]),
+        }
+
+    def upsert_bookmark(self, record: dict[str, Any]) -> dict[str, Any]:
+        """Insert or update a bookmark row, preserving the local ``created_at``."""
+        if self._conn is None:
+            raise NotFound("store_closed")
+        raw_id = record.get("bookmark_id")
+        if raw_id is None:
+            raw_id = record.get("id")
+        if raw_id is None:
+            raise KeyError("bookmark_id")
+        bookmark_id = str(raw_id)
+        url = str(record["url"])
+        title = str(record["title"])
+        description = str(record.get("description") or "")
+        category = str(record.get("category") or "")
+        source = str(record.get("source") or "")
+        created_at = int(record.get("created_at") or now_ms())
+        updated_at = int(record.get("updated_at") or created_at)
+        self._conn.execute(
+            "INSERT INTO bookmarks("
+            "  bookmark_id, url, title, description, category, source, created_at, updated_at"
+            ") VALUES(?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(bookmark_id) DO UPDATE SET "
+            "  url=excluded.url, title=excluded.title, description=excluded.description, "
+            "  category=excluded.category, source=excluded.source, "
+            "  updated_at=excluded.updated_at",
+            (
+                bookmark_id,
+                url,
+                title,
+                description,
+                category,
+                source,
+                created_at,
+                updated_at,
+            ),
+        )
+        self._dirty = True
+        self._conn.commit()
+        row = self._conn.execute(
+            "SELECT * FROM bookmarks WHERE bookmark_id=?", (bookmark_id,)
+        ).fetchone()
+        assert row is not None
+        return self._bookmark_row(row)
+
+    def get_bookmark(self, bookmark_id: str) -> dict[str, Any] | None:
+        """Return one bookmark row or None."""
+        if self._conn is None:
+            return None
+        row = self._conn.execute(
+            "SELECT * FROM bookmarks WHERE bookmark_id=?", (str(bookmark_id),)
+        ).fetchone()
+        return self._bookmark_row(row) if row is not None else None
+
+    def find_bookmark_by_source(self, source: str, url: str) -> dict[str, Any] | None:
+        """Return the bookmark a given source owns for ``url``, if any."""
+        if self._conn is None:
+            return None
+        row = self._conn.execute(
+            "SELECT * FROM bookmarks WHERE source=? AND url=? "
+            "ORDER BY updated_at DESC, bookmark_id ASC LIMIT 1",
+            (str(source), str(url)),
+        ).fetchone()
+        return self._bookmark_row(row) if row is not None else None
+
+    def all_bookmarks(self) -> list[dict[str, Any]]:
+        """Return every bookmark, newest update first."""
+        if self._conn is None:
+            return []
+        rows = self._conn.execute(
+            "SELECT * FROM bookmarks ORDER BY updated_at DESC, bookmark_id ASC"
+        ).fetchall()
+        return [self._bookmark_row(row) for row in rows]
+
+    def delete_bookmark(self, bookmark_id: str) -> bool:
+        """Delete one bookmark; return True when a row was removed."""
+        if self._conn is None:
+            return False
+        cur = self._conn.execute(
+            "DELETE FROM bookmarks WHERE bookmark_id=?", (str(bookmark_id),)
+        )
+        removed = int(cur.rowcount or 0) > 0
+        if removed:
+            self._dirty = True
+        self._conn.commit()
+        return removed
+
+    def count_bookmarks(self) -> int:
+        """Return how many bookmarks are stored."""
+        if self._conn is None:
+            return 0
+        row = self._conn.execute("SELECT COUNT(*) AS n FROM bookmarks").fetchone()
+        return int(row["n"] or 0) if row is not None else 0
+
+    # ------------------------------------------------------------- browser history
+    @staticmethod
+    def _history_row(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "url": str(row["url"]),
+            "title": str(row["title"] or ""),
+            "visited_at": int(row["visited_at"]),
+            "visit_count": int(row["visit_count"] or 1),
+            "source": str(row["source"] or ""),
+            "created_at": int(row["created_at"]),
+            "updated_at": int(row["updated_at"]),
+        }
+
+    def upsert_history_entry(self, entry: dict[str, Any]) -> None:
+        """Insert or merge one history row; visited_at/visit_count/updated_at only move up."""
+        if self._conn is None:
+            raise NotFound("store_closed")
+        url = str(entry["url"])
+        title = str(entry.get("title") or "")
+        visited_at = int(entry["visited_at"])
+        visit_count = int(entry.get("visit_count") or 1)
+        source = str(entry.get("source") or "")
+        created_at = int(entry.get("created_at") or now_ms())
+        updated_at = int(entry.get("updated_at") or created_at)
+        self._conn.execute(
+            "INSERT INTO browser_history("
+            "  url, title, visited_at, visit_count, source, created_at, updated_at"
+            ") VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(url) DO UPDATE SET "
+            "  title=excluded.title, "
+            "  visited_at=MAX(browser_history.visited_at, excluded.visited_at), "
+            "  visit_count=MAX(browser_history.visit_count, excluded.visit_count), "
+            "  source=excluded.source, "
+            "  updated_at=MAX(browser_history.updated_at, excluded.updated_at)",
+            (url, title, visited_at, visit_count, source, created_at, updated_at),
+        )
+        self._dirty = True
+        self._conn.commit()
+
+    def get_history_entry(self, url: str) -> dict[str, Any] | None:
+        """Return one history row or None."""
+        if self._conn is None:
+            return None
+        row = self._conn.execute(
+            "SELECT * FROM browser_history WHERE url=?", (str(url),)
+        ).fetchone()
+        return self._history_row(row) if row is not None else None
+
+    def all_history(self) -> list[dict[str, Any]]:
+        """Return every history row, most recent visit first."""
+        if self._conn is None:
+            return []
+        rows = self._conn.execute(
+            "SELECT * FROM browser_history ORDER BY visited_at DESC, url ASC"
+        ).fetchall()
+        return [self._history_row(row) for row in rows]
+
+    def delete_history_entry(self, url: str) -> bool:
+        """Delete one history row; return True when a row was removed."""
+        if self._conn is None:
+            return False
+        cur = self._conn.execute(
+            "DELETE FROM browser_history WHERE url=?", (str(url),)
+        )
+        removed = int(cur.rowcount or 0) > 0
+        if removed:
+            self._dirty = True
+        self._conn.commit()
+        return removed
+
+    def clear_history(self, before_ms: int | None = None) -> list[str]:
+        """Delete history rows (optionally only visits before ``before_ms``); return URLs."""
+        if self._conn is None:
+            return []
+        if before_ms is None:
+            rows = self._conn.execute(
+                "SELECT url FROM browser_history ORDER BY visited_at DESC, url ASC"
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT url FROM browser_history WHERE visited_at < ? "
+                "ORDER BY visited_at DESC, url ASC",
+                (int(before_ms),),
+            ).fetchall()
+        urls = [str(row["url"]) for row in rows]
+        if not urls:
+            return []
+        if before_ms is None:
+            self._conn.execute("DELETE FROM browser_history")
+        else:
+            self._conn.execute(
+                "DELETE FROM browser_history WHERE visited_at < ?", (int(before_ms),)
+            )
+        self._dirty = True
+        self._conn.commit()
+        return urls
+
+    def count_history(self) -> int:
+        """Return how many history rows are stored."""
+        if self._conn is None:
+            return 0
+        row = self._conn.execute("SELECT COUNT(*) AS n FROM browser_history").fetchone()
+        return int(row["n"] or 0) if row is not None else 0
 
     def vacuum(self) -> None:
         """Compact the decrypted database (reclaims the pages left by rewritten rows)."""

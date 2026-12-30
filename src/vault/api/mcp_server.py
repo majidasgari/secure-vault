@@ -551,7 +551,7 @@ _TOOL_SPECS: list[dict[str, Any]] = [
         {
             "title": {"type": "string"},
             "chat_time": {
-                "type": ["string", "integer", "number"],
+                "type": "string",
                 "description": "When the chat occurred (ISO-8601 e.g. '2026-05-12T14:30:00+03:30' or epoch s/ms).",
             },
             "source": {
@@ -584,7 +584,7 @@ _TOOL_SPECS: list[dict[str, Any]] = [
                             "description": "Optional reasoning/thinking trace for this message.",
                         },
                         "timestamp": {
-                            "type": ["string", "integer", "number"],
+                            "type": "string",
                             "description": "Optional per-message timestamp (ISO-8601 or epoch s/ms).",
                         },
                     },
@@ -602,7 +602,11 @@ _TOOL_SPECS: list[dict[str, Any]] = [
         {
             "id": {"type": "string"},
             "title": {"type": "string"},
-            "chat_time": {"type": ["string", "integer", "number"]},
+            "chat_time": {
+                "type": "string",
+                "description": "When the chat occurred: ISO-8601 (e.g. '2026-05-12T14:30:00+03:30') "
+                               "or epoch seconds/ms as a string.",
+            },
             "project": {"type": "string"},
             "tags": {"type": "array", "items": {"type": "string"}},
             "messages": {
@@ -613,7 +617,10 @@ _TOOL_SPECS: list[dict[str, Any]] = [
                         "role": {"type": "string", "enum": ["user", "assistant", "system"]},
                         "content": {"type": "string"},
                         "thinking": {"type": "string"},
-                        "timestamp": {"type": ["string", "integer", "number"]},
+                        "timestamp": {
+                            "type": "string",
+                            "description": "Optional per-message timestamp (ISO-8601 or epoch s/ms as a string).",
+                        },
                     },
                     "required": ["role", "content"],
                     "additionalProperties": False,
@@ -635,8 +642,14 @@ _TOOL_SPECS: list[dict[str, Any]] = [
             "tag": {"type": "string"},
             "has_thinking": {"type": "boolean"},
             "sort": {"type": "string", "enum": ["time_desc", "time_asc", "messages_desc", "title_asc"]},
-            "from_time": {"type": ["string", "integer", "number"]},
-            "to_time": {"type": ["string", "integer", "number"]},
+            "from_time": {
+                "type": "string",
+                "description": "Lower bound: ISO-8601 or epoch seconds/ms as a string.",
+            },
+            "to_time": {
+                "type": "string",
+                "description": "Upper bound: ISO-8601 or epoch seconds/ms as a string.",
+            },
         },
         [],
         _forward("vault.chat_list"),
@@ -666,8 +679,14 @@ _TOOL_SPECS: list[dict[str, Any]] = [
             "has_thinking": {"type": "boolean"},
             "include_thinking": {"type": "boolean", "default": True},
             "sort": {"type": "string", "enum": ["relevance", "time_desc", "time_asc", "messages_desc", "title_asc"]},
-            "from_time": {"type": ["string", "integer", "number"]},
-            "to_time": {"type": ["string", "integer", "number"]},
+            "from_time": {
+                "type": "string",
+                "description": "Lower bound: ISO-8601 or epoch seconds/ms as a string.",
+            },
+            "to_time": {
+                "type": "string",
+                "description": "Upper bound: ISO-8601 or epoch seconds/ms as a string.",
+            },
         },
         ["query"],
         _forward("vault.chat_search"),

@@ -59,6 +59,8 @@ def _bridge_route(method: str, path: str) -> bool:
         return True
     if path.startswith("/api/notes/"):
         return True
+    if path.startswith("/api/sync/"):
+        return True
     if method in ("GET", "HEAD") and path == "/api/i18n":
         return True
     return method == "POST" and path == "/api/session/claim"
@@ -202,6 +204,12 @@ class _Handler(BaseHTTPRequestHandler):
                 if not self._authorized_browser():
                     return
                 self._route_notes(method, path)
+                return
+            if path.startswith("/api/sync/"):
+                # Bulk Hermes sync is part of the browser bridge too.
+                if not self._authorized_browser():
+                    return
+                self._route_sync(method, path)
                 return
             if path.startswith("/api/"):
                 if not self._authorized():
@@ -397,6 +405,37 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if method == "POST" and path == "/api/notes/save":
             self._send(api.notes_save(self._read_json()))
+            return
+        self._send_json(404, {"error": {"code": "NOT_FOUND", "message": "not_found"}})
+
+    def _route_sync(self, method: str, path: str) -> None:
+        """Route one authenticated ``/api/sync/*`` request (loopback only)."""
+        api = self.server.web.api
+        if not is_loopback(str(self.client_address[0])):
+            api.log_bad_browser_token(path, code="FORBIDDEN")
+            self._send_json(
+                403,
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "FORBIDDEN",
+                        "message": "loopback_only",
+                        "details": {},
+                    },
+                },
+            )
+            return
+        if method == "POST" and path == "/api/sync/history":
+            self._send(api.sync_history(self._read_json()))
+            return
+        if method == "POST" and path == "/api/sync/bookmarks":
+            self._send(api.sync_bookmarks(self._read_json()))
+            return
+        if method == "POST" and path == "/api/sync/chats":
+            self._send(api.sync_chats(self._read_json()))
+            return
+        if method == "POST" and path == "/api/sync/vault-now":
+            self._send(api.sync_vault_now(self._read_json()))
             return
         self._send_json(404, {"error": {"code": "NOT_FOUND", "message": "not_found"}})
 
