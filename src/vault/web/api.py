@@ -659,6 +659,47 @@ class WebAPI:
             self._sync_payload(payload, ("chats",)),
         )
 
+    def sync_history_pull(self, limit: Any = None, offset: Any = None) -> Response:
+        """Return paginated browser history for two-way sync (browser token only)."""
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if offset is not None:
+            params["offset"] = offset
+        return self._sync_call(
+            "vault.browser_sync_history_pull", params, announce_change=False
+        )
+
+    def sync_bookmarks_pull(self, limit: Any = None, offset: Any = None) -> Response:
+        """Return paginated bookmarks for two-way sync (browser token only)."""
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if offset is not None:
+            params["offset"] = offset
+        return self._sync_call(
+            "vault.browser_sync_bookmarks_pull", params, announce_change=False
+        )
+
+    def sync_chats_pull(self, limit: Any = None, offset: Any = None) -> Response:
+        """Return paginated Hermes chat summaries for two-way sync (browser token only)."""
+        params: dict[str, Any] = {}
+        if limit is not None:
+            params["limit"] = limit
+        if offset is not None:
+            params["offset"] = offset
+        return self._sync_call(
+            "vault.browser_sync_chats_pull", params, announce_change=False
+        )
+
+    def sync_chats_fetch(self, payload: Any) -> Response:
+        """Fetch full Hermes chats by id for two-way sync (browser token only)."""
+        return self._sync_call(
+            "vault.browser_sync_chats_fetch",
+            self._sync_payload(payload, ("ids", "include_thinking")),
+            announce_change=False,
+        )
+
     def sync_vault_now(self, payload: Any) -> Response:
         """Ask for one background journal sync (browser token only)."""
         return self._sync_call("vault.browser_sync_now", {})
@@ -776,9 +817,11 @@ class WebAPI:
             announce_change=(method == "vault.browser_note_save"),
         )
 
-    def _sync_call(self, method: str, params: dict[str, Any]) -> Response:
-        """Dispatch one browser-role sync call, announcing the write to the SPA."""
-        return self._autofill_call(method, params, announce_change=True)
+    def _sync_call(
+        self, method: str, params: dict[str, Any], *, announce_change: bool = True
+    ) -> Response:
+        """Dispatch one browser-role sync call, announcing writes to the SPA."""
+        return self._autofill_call(method, params, announce_change=announce_change)
 
     # --------------------------------------------------------- /api/session/unlock
     def unlock(self, payload: Any, ip: str) -> Response:

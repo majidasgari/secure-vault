@@ -1990,7 +1990,7 @@ class BrowserSyncHttpTest(unittest.TestCase):
                 self.assertEqual(payload["error"]["code"], "UNAUTHORIZED")
 
         status, _ = self.request(
-            "GET", "/api/sync/history", token=self.browser_token
+            "GET", "/api/sync/vault-now", token=self.browser_token
         )
         self.assertEqual(status, 404)
         status, _ = self.request(
@@ -2437,6 +2437,148 @@ class BrowserSyncLoopbackTest(unittest.TestCase):
         ]
         self.assertEqual(len(denied), 1)
         self.assertEqual(denied[0]["code"], "FORBIDDEN")
+
+    def test_pull_routes_require_browser_token_and_stay_private(self) -> None:
+        # Seed history, bookmarks (with description), a hermes chat (with thinking), and a non-hermes chat.
+        self.session.record_history(
+            [
+                {"url": "https://one.example/", "title": "One", "visited_at": 1_700_000_001_000, "visit_count": 2},
+                {"url": "https://two.example/", "title": "Two", "visited_at": 1_700_000_002_000, "visit_count": 5},
+                {"url": "https://three.example/", "title": "Three", "visited_at": 1_700_000_003_000, "visit_count": 1},
+            ],
+            source="browser",
+        )
+        self.session.save_bookmark(
+            url="https://bm1.example/",
+            title="BM One",
+            description="private-desc-secret",
+            category="work",
+            source="hermes-browser",
+        )
+        self.session.save_bookmark(
+            url="https://bm2.example/",
+            title="BM Two",
+            description="another-private-desc",
+            category="",
+            source="",
+        )
+        self.session.save_chat(
+            title="Hermes Sync Chat",
+            chat_id="hermes-s1",
+            source="hermes",
+            project="hermes-lite",
+            model="m1",
+            tags=["دسکتاپ"],
+            messages=[
+                {"role": "user", "content": "secret-hermes-question", "timestamp": 1_700_000_010_000},
+                {"role": "assistant", "content": "secret-hermes-answer", "timestamp": 1_700_000_011_000, "thinking": "secret-thinking"},
+            ],
+        )
+        self.session.save_chat(
+            title="Claude Private Chat",
+            chat_id="claude-c1",
+            source="claude",
+            messages=[
+                {"role": "user", "content": "must-never-leak"},
+                {"role": "assistant", "content": "nope"},
+            ],
+        )
+
+        def call(method: str, path: str, token: str | None = None, body: dict | None = None) -> tuple[int, dict]:
+            conn = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=5.0)
+            headers: dict[str, str] = {}
+            if token:
+                headers["X-Vault-Token"] = token
+            raw = None
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+                raw = json.dumps(body).encode("utf-8")
+            try:
+                conn.request(method, path, body=raw, headers=headers)
+                resp = conn.getresponse()
+                return resp.status, json.loads(resp.read().decode("utf-8") or "{}")
+            finally:
+                conn.close()
+
+        web_token = self.server.auth.token
+        # Auth checks
+        for method, path, body in (
+            ("GET", "/api/sync/history?limit=2&offset=0", None),
+            ("GET", "/api/sync/bookmarks?limit=1&offset=0", None),
+            ("GET", "/api/sync/chats?limit=10&offset=0", None),
+            ("POST", "/api/sync/chats/fetch", {"ids": ["hermes-s1"]}),
+        ):
+            with self.subTest(method=method, path=path):
+                s_web, p_web = call(method, path, token=web_token, body=body)
+                self.assertEqual(s_web, 401)
+                self.assertEqual(p_web["error"]["code"], "UNAUTHORIZED")
+                s_none, p_none = call(method, path, token=None, body=body)
+                self.assertEqual(s_none, 401)
+                self.assertEqual(p_none["error"]["code"], "UNAUTHORIZED")
+
+        # Web token cannot call browser-only sync pull methods via /api/call
+        s_rpc, p_rpc = call(
+            "POST",
+            "/api/call",
+            token=web_token,
+            body={"method": "vault.browser_sync_history_pull", "params": {}},
+        )
+        self.assertEqual(s_rpc, 200)
+        self.assertFalse(p_rpc["ok"])
+        self.assertEqual(p_rpc["error"]["code"], "PERMISSION_DENIED")
+
+        # History pagination
+        st, p1 = call("GET", "/api/sync/history?limit=2&offset=0", token=self.browser_token)
+        self.assertEqual(st, 200)
+        self.assertEqual(p1["result"]["total"], 3)
+        self.assertEqual(len(p1["result"]["entries"]), 2)
+        st, p2 = call("GET", "/api/sync/history?limit=2&offset=2", token=self.browser_token)
+        self.assertEqual(st, 200)
+        self.assertEqual(len(p2["result"]["entries"]), 1)
+
+        # Bookmarks pagination & description stripped
+        st, bm = call("GET", "/api/sync/bookmarks?limit=1&offset=0", token=self.browser_token)
+        self.assertEqual(st, 200)
+        self.assertEqual(bm["result"]["total"], 2)
+        self.assertEqual(len(bm["result"]["bookmarks"]), 1)
+        st, bm_all = call("GET", "/api/sync/bookmarks?limit=10&offset=0", token=self.browser_token)
+        self.assertEqual(st, 200)
+        for item in bm_all["result"]["bookmarks"]:
+            self.assertNotIn("description", item)
+
+        # Chats pull only returns source="hermes" and omits preview
+        st, ch = call("GET", "/api/sync/chats?limit=10&offset=0", token=self.browser_token)
+        self.assertEqual(st, 200)
+        self.assertEqual(ch["result"]["total"], 1)
+        self.assertEqual(ch["result"]["chats"][0]["id"], "hermes-s1")
+        self.assertNotIn("preview", ch["result"]["chats"][0])
+
+        # Chats fetch filters out non-hermes chats and respects include_thinking
+        st, f_no = call(
+            "POST",
+            "/api/sync/chats/fetch",
+            token=self.browser_token,
+            body={"ids": ["hermes-s1", "claude-c1"], "include_thinking": False},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(len(f_no["result"]["chats"]), 1)
+        self.assertEqual(f_no["result"]["chats"][0]["id"], "hermes-s1")
+        self.assertNotIn("preview", f_no["result"]["chats"][0])
+        self.assertNotIn("thinking", f_no["result"]["chats"][0]["messages"][1])
+
+        st, f_yes = call(
+            "POST",
+            "/api/sync/chats/fetch",
+            token=self.browser_token,
+            body={"ids": ["hermes-s1"], "include_thinking": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(f_yes["result"]["chats"][0]["messages"][1]["thinking"], "secret-thinking")
+
+        # Audit log contains zero private content
+        dump = json.dumps(self.session.access_log(limit=100), ensure_ascii=False)
+        for marker in ("one.example", "bm1.example", "private-desc-secret", "secret-hermes-question", "secret-thinking", "must-never-leak"):
+            self.assertNotIn(marker, dump)
 
 
 class WriterDriftTest(unittest.TestCase):

@@ -1723,6 +1723,30 @@ class Service:
         """Merge one batch of Hermes chat logs from the bridge."""
         return self._require_browser().sync_chats(params.get("chats"))
 
+    def _h_browser_sync_history_pull(self, params: dict, role: str, session_id: str) -> dict:
+        """Return a paginated slice of browser history for two-way sync."""
+        return self._require_browser().sync_history_pull(
+            params.get("limit", 500), params.get("offset", 0)
+        )
+
+    def _h_browser_sync_bookmarks_pull(self, params: dict, role: str, session_id: str) -> dict:
+        """Return a paginated slice of bookmarks for two-way sync."""
+        return self._require_browser().sync_bookmarks_pull(
+            params.get("limit", 500), params.get("offset", 0)
+        )
+
+    def _h_browser_sync_chats_pull(self, params: dict, role: str, session_id: str) -> dict:
+        """Return paginated lightweight summaries of Hermes chats for two-way sync."""
+        return self._require_browser().sync_chats_pull(
+            params.get("limit", 200), params.get("offset", 0)
+        )
+
+    def _h_browser_sync_chats_fetch(self, params: dict, role: str, session_id: str) -> dict:
+        """Fetch full Hermes chats by id for two-way sync."""
+        return self._require_browser().sync_chats_fetch(
+            params.get("ids"), params.get("include_thinking", False)
+        )
+
     def _h_browser_sync_now(self, params: dict, role: str, session_id: str) -> dict:
         """Ask the bridge to start a background journal sync, if none is running."""
         return self._require_browser().sync_now()
@@ -1836,6 +1860,10 @@ class Service:
         "vault.browser_sync_history": (_h_browser_sync_history, _BROWSER_ONLY),
         "vault.browser_sync_bookmarks": (_h_browser_sync_bookmarks, _BROWSER_ONLY),
         "vault.browser_sync_chats": (_h_browser_sync_chats, _BROWSER_ONLY),
+        "vault.browser_sync_history_pull": (_h_browser_sync_history_pull, _BROWSER_ONLY),
+        "vault.browser_sync_bookmarks_pull": (_h_browser_sync_bookmarks_pull, _BROWSER_ONLY),
+        "vault.browser_sync_chats_pull": (_h_browser_sync_chats_pull, _BROWSER_ONLY),
+        "vault.browser_sync_chats_fetch": (_h_browser_sync_chats_fetch, _BROWSER_ONLY),
         "vault.browser_sync_now": (_h_browser_sync_now, _BROWSER_ONLY),
     }
 

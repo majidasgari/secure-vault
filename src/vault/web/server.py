@@ -209,7 +209,7 @@ class _Handler(BaseHTTPRequestHandler):
                 # Bulk Hermes sync is part of the browser bridge too.
                 if not self._authorized_browser():
                     return
-                self._route_sync(method, path)
+                self._route_sync(method, path, query)
                 return
             if path.startswith("/api/"):
                 if not self._authorized():
@@ -408,7 +408,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._send_json(404, {"error": {"code": "NOT_FOUND", "message": "not_found"}})
 
-    def _route_sync(self, method: str, path: str) -> None:
+    def _route_sync(
+        self, method: str, path: str, query: dict[str, list[str]]
+    ) -> None:
         """Route one authenticated ``/api/sync/*`` request (loopback only)."""
         api = self.server.web.api
         if not is_loopback(str(self.client_address[0])):
@@ -425,6 +427,30 @@ class _Handler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if method in ("GET", "HEAD") and path == "/api/sync/history":
+            self._send(
+                api.sync_history_pull(
+                    (query.get("limit") or [None])[0],
+                    (query.get("offset") or [None])[0],
+                )
+            )
+            return
+        if method in ("GET", "HEAD") and path == "/api/sync/bookmarks":
+            self._send(
+                api.sync_bookmarks_pull(
+                    (query.get("limit") or [None])[0],
+                    (query.get("offset") or [None])[0],
+                )
+            )
+            return
+        if method in ("GET", "HEAD") and path == "/api/sync/chats":
+            self._send(
+                api.sync_chats_pull(
+                    (query.get("limit") or [None])[0],
+                    (query.get("offset") or [None])[0],
+                )
+            )
+            return
         if method == "POST" and path == "/api/sync/history":
             self._send(api.sync_history(self._read_json()))
             return
@@ -433,6 +459,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if method == "POST" and path == "/api/sync/chats":
             self._send(api.sync_chats(self._read_json()))
+            return
+        if method == "POST" and path == "/api/sync/chats/fetch":
+            self._send(api.sync_chats_fetch(self._read_json()))
             return
         if method == "POST" and path == "/api/sync/vault-now":
             self._send(api.sync_vault_now(self._read_json()))

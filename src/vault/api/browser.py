@@ -99,6 +99,7 @@ SYNC_HISTORY_RATE = _NoteRate(limit=30, window=60.0)
 SYNC_BOOKMARKS_RATE = _NoteRate(limit=30, window=60.0)
 SYNC_CHATS_RATE = _NoteRate(limit=120, window=60.0)
 SYNC_NOW_RATE = _NoteRate(limit=6, window=300.0)
+SYNC_PULL_RATE = _NoteRate(limit=120, window=60.0)
 
 #: Longest quick note the bridge accepts (characters, not bytes).
 NOTE_MAX_CHARS = 200_000
@@ -146,6 +147,7 @@ class BrowserBridge:
         sync_bookmarks_limit: int = SYNC_BOOKMARKS_RATE.limit,
         sync_chats_limit: int = SYNC_CHATS_RATE.limit,
         sync_now_limit: int = SYNC_NOW_RATE.limit,
+        sync_pull_limit: int = SYNC_PULL_RATE.limit,
         clock: Any = time.monotonic,
     ) -> None:
         """Bind the bridge to ``service``; nothing is created until :meth:`start`."""
@@ -164,6 +166,7 @@ class BrowserBridge:
         self.sync_bookmarks_limit = max(1, int(sync_bookmarks_limit))
         self.sync_chats_limit = max(1, int(sync_chats_limit))
         self.sync_now_limit = max(1, int(sync_now_limit))
+        self.sync_pull_limit = max(1, int(sync_pull_limit))
         self._clock = clock
         self._reveals: deque[float] = deque()
         self._checks: deque[float] = deque()
@@ -173,6 +176,7 @@ class BrowserBridge:
         self._sync_bookmarks: deque[float] = deque()
         self._sync_chats: deque[float] = deque()
         self._sync_now: deque[float] = deque()
+        self._sync_pull: deque[float] = deque()
         self._lock = threading.RLock()
         self._started = False
         self.started_ms = 0
@@ -878,6 +882,153 @@ class BrowserBridge:
                     continue
                 saved += 1
         return {"saved": saved, "skipped": skipped, "failed": failed}
+
+    def sync_history_pull(self, limit: Any = 500, offset: Any = 0) -> dict[str, Any]:
+        """Return a paginated slice of stored browser history for two-way sync."""
+        self._require_usable()
+        self._note(
+            self._sync_pull,
+            self.sync_pull_limit,
+            "too_many_sync",
+            SYNC_PULL_RATE.window,
+        )
+        try:
+            lim = max(1, min(int(limit), 500))
+        except (TypeError, ValueError):
+            raise BadRequest("invalid_limit") from None
+        try:
+            off = max(0, int(offset))
+        except (TypeError, ValueError):
+            raise BadRequest("invalid_offset") from None
+        with quiet_scan(self.session):
+            res = self.session.list_history(limit=lim, offset=off)
+        return {
+            "entries": res["entries"],
+            "total": res["total"],
+            "limit": lim,
+            "offset": off,
+        }
+
+    def sync_bookmarks_pull(self, limit: Any = 500, offset: Any = 0) -> dict[str, Any]:
+        """Return a paginated slice of bookmarks without descriptions for two-way sync."""
+        self._require_usable()
+        self._note(
+            self._sync_pull,
+            self.sync_pull_limit,
+            "too_many_sync",
+            SYNC_PULL_RATE.window,
+        )
+        try:
+            lim = max(1, min(int(limit), 500))
+        except (TypeError, ValueError):
+            raise BadRequest("invalid_limit") from None
+        try:
+            off = max(0, int(offset))
+        except (TypeError, ValueError):
+            raise BadRequest("invalid_offset") from None
+        with quiet_scan(self.session):
+            res = self.session.list_bookmarks(limit=lim, offset=off)
+        items = [
+            {
+                "id": row["id"],
+                "url": row["url"],
+                "title": row["title"],
+                "category": row["category"],
+                "source": row["source"],
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+            for row in res["bookmarks"]
+        ]
+        return {
+            "bookmarks": items,
+            "total": res["total"],
+            "limit": lim,
+            "offset": off,
+        }
+
+    def sync_chats_pull(self, limit: Any = 200, offset: Any = 0) -> dict[str, Any]:
+        """Return paginated lightweight summaries of ``source="hermes"`` chats only."""
+        self._require_usable()
+        self._note(
+            self._sync_pull,
+            self.sync_pull_limit,
+            "too_many_sync",
+            SYNC_PULL_RATE.window,
+        )
+        try:
+            lim = max(1, min(int(limit), 200))
+        except (TypeError, ValueError):
+            raise BadRequest("invalid_limit") from None
+        try:
+            off = max(0, int(offset))
+        except (TypeError, ValueError):
+            raise BadRequest("invalid_offset") from None
+        with quiet_scan(self.session):
+            res = self.session.list_chats(
+                limit=lim,
+                offset=off,
+                source="hermes",
+                sort="time_desc",
+                actor=SOURCE_BROWSER,
+            )
+        items = [
+            {
+                "id": row["id"],
+                "title": row["title"],
+                "chat_time": row["chat_time"],
+                "source": row["source"],
+                "project": row["project"],
+                "model": row["model"],
+                "tags": row["tags"],
+                "message_count": row["message_count"],
+                "has_thinking": row["has_thinking"],
+                "updated_at": row["updated_at"],
+            }
+            for row in res["chats"]
+        ]
+        return {
+            "chats": items,
+            "total": res["total"],
+            "limit": lim,
+            "offset": off,
+        }
+
+    def sync_chats_fetch(
+        self, ids: Any, include_thinking: Any = False
+    ) -> dict[str, Any]:
+        """Fetch full ``source="hermes"`` chats by id (without ``preview``)."""
+        self._require_usable()
+        if not isinstance(ids, list):
+            raise BadRequest("invalid_batch")
+        if len(ids) > browser_data.MAX_SYNC_CHATS:
+            raise BadRequest("sync_too_large")
+        self._note(
+            self._sync_pull,
+            self.sync_pull_limit,
+            "too_many_sync",
+            SYNC_PULL_RATE.window,
+        )
+        if not ids:
+            return {"chats": []}
+        want_thinking = bool(include_thinking)
+        out: list[dict[str, Any]] = []
+        with quiet_scan(self.session):
+            for cid in ids:
+                if not isinstance(cid, str):
+                    continue
+                clean = cid.strip()
+                if not clean:
+                    continue
+                chat = self.session.store.get_chat(clean)
+                if chat is None:
+                    continue
+                if str(chat.get("source") or "").strip().lower() != "hermes":
+                    continue
+                pub = self.session._public_chat(chat, include_thinking=want_thinking)
+                pub.pop("preview", None)
+                out.append(pub)
+        return {"chats": out}
 
     def sync_now(self) -> dict[str, Any]:
         """Start one background journal sync unless one is running or throttled."""
