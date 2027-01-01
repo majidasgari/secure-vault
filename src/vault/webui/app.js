@@ -1346,7 +1346,11 @@
   function navGo(name) {
     closeMenus();
     closeNav();
-    if (name === "folders") { window.location.hash = "#/folder" + (state.cwd || "/"); return; }
+    if (name === "folders") {
+      if (window.location.hash !== "#/folder/") { window.location.hash = "#/folder/"; return; }
+      loadFolder("/");
+      return;
+    }
     if (name === "recents") { showRecents(); return; }
     if (name === "chats") { openChats(); return; }
     if (name === "browser") { openBrowser("bookmarks"); return; }
@@ -1883,6 +1887,7 @@
   var graphView = {
     cy: null, cytoscape: null, loading: null,
     nodes: [], edges: [], byPath: {},
+    abstracts: {},
     folderColors: {}, folderCount: 0,
     selected: null,
     totalNodes: 0, totalEdges: 0,
@@ -2231,6 +2236,7 @@
     graphView.nodes = nodes;
     graphView.edges = edges;
     graphView.byPath = {};
+    graphView.abstracts = {};
     graphView.folderColors = {};
     graphView.folderCount = 0;
     graphView.selected = null;
@@ -2386,6 +2392,51 @@
     list.hidden = false;
   }
 
+  function graphEntityAbstract(text) {
+    var raw = String(text || "").replace(/\r\n?/g, "\n");
+    var lines = raw.split("\n");
+    var i = 0;
+    while (i < lines.length && !lines[i].trim()) { i += 1; }
+    if (i < lines.length && /^#\s/.test(lines[i])) { i += 1; }
+    while (i < lines.length && !lines[i].trim()) { i += 1; }
+    var para = [];
+    while (i < lines.length && lines[i].trim() && !/^\s*#{1,6}\s/.test(lines[i])) {
+      para.push(lines[i].trim());
+      i += 1;
+    }
+    var out = para.join(" ");
+    out = out.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+    out = out.replace(/\*\*|__|`/g, "");
+    out = out.replace(/\s+/g, " ").trim();
+    if (out.length > 400) { out = out.slice(0, 400).trim() + "…"; }
+    return out;
+  }
+
+  function renderGraphAbstract(node, panel, beforeEl) {
+    var cached = graphView.abstracts[node.path];
+    if (typeof cached === "string") { insertGraphAbstract(panel, beforeEl, cached); return; }
+    call("vault.read_file", { path: node.path }).then(function (result) {
+      var abstract = graphEntityAbstract(result && result.content);
+      graphView.abstracts[node.path] = abstract;
+      if (graphView.selected !== node) { return; }
+      insertGraphAbstract(panel, beforeEl, abstract);
+    }).catch(function () {
+      graphView.abstracts[node.path] = "";
+    });
+  }
+
+  function insertGraphAbstract(panel, beforeEl, abstract) {
+    if (!abstract) { return; }
+    var old = panel.querySelector(".graph-info__abstract");
+    if (old) { old.remove(); }
+    var para = document.createElement("p");
+    para.className = "graph-info__abstract";
+    para.dir = "auto";
+    para.textContent = abstract;
+    if (beforeEl && beforeEl.parentNode === panel) { panel.insertBefore(para, beforeEl); }
+    else { panel.appendChild(para); }
+  }
+
   function renderGraphInfo(node) {
     var panel = $("#graph-info");
     if (!panel) { return; }
@@ -2424,6 +2475,7 @@
     open.addEventListener("click", function () { navigateNote(node.path); });
     actions.appendChild(open);
     panel.appendChild(actions);
+    renderGraphAbstract(node, panel, actions);
 
     var rows = [];
     graphView.edges.forEach(function (edge) {

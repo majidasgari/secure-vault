@@ -12,15 +12,20 @@ from typing import Any
 _recent: list[dict[str, Any]] = []
 
 
-def notify(title: str, body: str, *, tray: Any = None) -> dict[str, Any]:
+def notify(title: str, body: str, *, tray: Any = None, icon: Any = None) -> dict[str, Any]:
     """Show a notification (best effort) and record it for the tests.
 
     Returns the recorded entry. Never raises when no tray/daemon exists.
     """
-    entry: dict[str, Any] = {"title": title, "body": body, "shown": False}
+    entry: dict[str, Any] = {
+        "title": title,
+        "body": body,
+        "icon": str(icon) if icon else None,
+        "shown": False,
+    }
     if tray is not None:
         try:
-            tray.notify(title, body)
+            tray.notify(title, body, icon=icon)
             entry["shown"] = True
         except Exception:  # noqa: BLE001 - notifications are best effort
             entry["shown"] = False

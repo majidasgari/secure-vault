@@ -2248,7 +2248,6 @@ class GraphIncrementalSpaTest(unittest.TestCase):
         self.assertIn("graph-info__type", info_fn)
         self.assertIn("focusLocalGraph(", info_fn)
 
-
 class AppearanceThemeSpaTest(unittest.TestCase):
     """Header appearance popover, curated theme presets, accent colors, and i18n parity."""
 
@@ -2567,3 +2566,93 @@ class BrowserSpaTest(unittest.TestCase):
             self.assertIn(selector, self.css, selector)
 
 
+class FoldersRootSpaTest(unittest.TestCase):
+    """The folders nav entry always routes to the folder root."""
+
+    def setUp(self) -> None:
+        self.js = (WEBUI_DIR / "app.js").read_text(encoding="utf-8")
+
+    def test_folders_nav_goes_to_root(self) -> None:
+        nav = _spa_function(self.js, "navGo")
+        for marker in (
+            'if (name === "folders") {',
+            'window.location.hash !== "#/folder/"',
+            'window.location.hash = "#/folder/";',
+            'loadFolder("/");',
+        ):
+            self.assertIn(marker, nav, marker)
+        start = nav.index('if (name === "folders") {')
+        end = nav.index('if (name === "recents")')
+        self.assertNotIn("state.cwd", nav[start:end])
+
+
+
+
+class GraphAbstractSpaTest(unittest.TestCase):
+    """The graph's floating card shows the clicked entity's abstract, loaded lazily and cached."""
+
+    def setUp(self) -> None:
+        self.js = (WEBUI_DIR / "app.js").read_text(encoding="utf-8")
+
+    def test_spa_source_contract(self) -> None:
+        graph_view = self.js[self.js.index("var graphView = {") : self.js.index("};", self.js.index("var graphView = {"))]
+        self.assertIn("abstracts: {}", graph_view)
+        render = _spa_function(self.js, "renderGraph")
+        self.assertIn("graphView.abstracts = {};", render)
+        info = _spa_function(self.js, "renderGraphInfo")
+        self.assertIn("renderGraphAbstract(", info)
+        self.assertIn("graph-info__type", info)
+        self.assertIn("focusLocalGraph(", info)
+        abstract = _spa_function(self.js, "renderGraphAbstract")
+        self.assertIn('call("vault.read_file"', abstract)
+        self.assertIn("graphView.selected !== node", abstract)
+        self.assertIn('graphView.abstracts[node.path] = ""', abstract)
+        for name in ("renderGraphInfo", "renderGraphAbstract", "insertGraphAbstract"):
+            self.assertNotIn("request_open_secret", _spa_function(self.js, name), name)
+
+    def test_graph_entity_abstract_behavior(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            raise unittest.SkipTest("node is not installed")
+        fn = _spa_function(self.js, "graphEntityAbstract")
+        cases = [
+            (
+                "# نجم\n\nشرکت **نورآوران** جلوه‌های معنایی نجم است.\n\n## بخش\n\n- آیتم\n",
+                "شرکت نورآوران جلوه‌های معنایی نجم است.",
+            ),
+            (
+                "\n\n# عنوان\n\nخط اول با `کد` و [پیوند](https://x.y) همراه __تاکید__.\nخط دوم همان پاراگراف.",
+                "خط اول با کد و پیوند همراه تاکید. خط دوم همان پاراگراف.",
+            ),
+            ("فقط یک خط بدون تیتر.", "فقط یک خط بدون تیتر."),
+            ("# فقط تیتر\n\n## بخش", ""),
+            ("", ""),
+            ("ا" * 500, "ا" * 400 + "…"),
+        ]
+        script = (
+            "const fs = require('fs');\n"
+            "const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));\n"
+            "const fn = new Function('return (' + payload.fn + ')')();\n"
+            "process.stdout.write(JSON.stringify(payload.cases.map((c) => fn(c))));\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = Path(tmp) / "abstract.js"
+            payload_path = Path(tmp) / "payload.json"
+            script_path.write_text(script, encoding="utf-8")
+            payload_path.write_text(
+                json.dumps({"fn": fn, "cases": [source for source, _ in cases]}),
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [node, str(script_path), str(payload_path)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        if proc.returncode != 0:
+            raise AssertionError(f"node failed: {proc.stderr[-800:]}")
+        results = json.loads(proc.stdout)
+        for (source, expected), actual in zip(cases, results):
+            self.assertEqual(actual, expected, source[:60])
+        self.assertEqual(len(results[-1]), 401)
+        self.assertTrue(results[-1].endswith("…"))

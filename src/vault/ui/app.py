@@ -41,7 +41,7 @@ from ..errors import Unauthorized, VaultError
 from ..util import normalize_vault_path
 from ..web.auth import TOKEN_FILENAME
 from ..web.server import WebServer
-from . import i18n, image_view, notifications, theme, viewer
+from . import i18n, image_view, notif_icons, notifications, theme, viewer
 
 LOG = logging.getLogger("vault.ui.app")
 
@@ -3074,6 +3074,7 @@ class VaultApplication(QObject):
             i18n.tr("notification.agent_title", source=source),
             body,
             tray=self.tray,
+            icon=notif_icons.kind_icon(kind),
         )
 
     def _handle_activity(self, event: dict) -> None:
@@ -3095,6 +3096,7 @@ class VaultApplication(QObject):
                     source=str(event.get("source", "")),
                 ),
                 tray=self.tray,
+                icon=notif_icons.kind_icon("secret"),
             )
         elif (
             str(event.get("source")) in ActivityFeed.AGENT_SOURCES

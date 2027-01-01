@@ -87,10 +87,16 @@ class TrayIcon(QObject):
             if callback is not None:
                 callback.trigger()
 
-    def notify(self, title: str, body: str) -> None:
-        """Show a balloon message when a tray is available."""
-        if self.tray is not None:
-            self.tray.showMessage(title, body)
+    def notify(self, title: str, body: str, icon: Any = None) -> None:
+        """Show a balloon message when a tray is available (custom icon when given)."""
+        if self.tray is None:
+            return
+        if icon:
+            qicon = QIcon(str(icon))
+            if not qicon.isNull():
+                self.tray.showMessage(title, body, qicon, 10000)
+                return
+        self.tray.showMessage(title, body)
 
     # ------------------------------------------------------------------ activity
     def set_activity(self, events: list[dict[str, Any]]) -> None:
