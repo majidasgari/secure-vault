@@ -445,6 +445,8 @@ class StdlibS3BackendTest(unittest.TestCase):
 
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.0"
+            drop_next_get = False
+            get_counts: dict[str, int] = {}
 
             def log_message(self, *args: object) -> None:  # noqa: D401 - silence
                 pass
@@ -466,14 +468,36 @@ class StdlibS3BackendTest(unittest.TestCase):
                 seen["date"] = self.headers.get("x-amz-date", "")
                 seen["content-sha"] = self.headers.get("x-amz-content-sha256", "")
                 query = parse_qs(urlsplit(self.path).query)
+                key = self._key()
+                Handler.get_counts[key] = Handler.get_counts.get(key, 0) + 1
+                if Handler.drop_next_get and not query.get("list-type"):
+                    Handler.drop_next_get = False
+                    self.close_connection = True
+                    self.connection.close()
+                    return
                 if query.get("list-type"):
+                    prefix = (query.get("prefix") or [""])[0]
+                    delimiter = (query.get("delimiter") or [""])[0]
                     rows = []
-                    for key, value in store.items():
+                    common: set[str] = set()
+                    for stored_key, value in store.items():
+                        if not stored_key.startswith(prefix):
+                            continue
+                        remainder = stored_key[len(prefix):]
+                        if delimiter and delimiter in remainder:
+                            common.add(
+                                prefix + remainder.split(delimiter, 1)[0] + delimiter
+                            )
+                            continue
                         digest = hashlib.md5(value).hexdigest()  # noqa: S324
                         rows.append(
-                            f"<Contents><Key>{key}</Key><Size>{len(value)}</Size>"
+                            f"<Contents><Key>{stored_key}</Key><Size>{len(value)}</Size>"
                             f"<ETag>&quot;{digest}&quot;</ETag>"
                             "<LastModified>2024-01-01T00:00:00.000Z</LastModified></Contents>"
+                        )
+                    for folder in sorted(common):
+                        rows.append(
+                            f"<CommonPrefixes><Prefix>{folder}</Prefix></CommonPrefixes>"
                         )
                     xml = (
                         '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
@@ -481,7 +505,7 @@ class StdlibS3BackendTest(unittest.TestCase):
                     )
                     self._send(200, xml.encode("utf-8"))
                     return
-                data = store.get(self._key())
+                data = store.get(key)
                 self._send(404) if data is None else self._send(200, data)
 
             def do_PUT(self) -> None:  # noqa: N802
@@ -504,6 +528,7 @@ class StdlibS3BackendTest(unittest.TestCase):
         cls.server = server
         cls.store = store
         cls.seen = seen
+        cls.handler = Handler
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -545,6 +570,114 @@ class StdlibS3BackendTest(unittest.TestCase):
         self.assertIn("SignedHeaders=", self.seen["auth"])
         self.assertTrue(self.seen["date"])
         self.assertTrue(self.seen["content-sha"])
+
+    def test_list_prefixes(self) -> None:
+        """list_prefixes returns only the immediate folder prefixes under a prefix."""
+        client = self._client()
+        keys = [
+            "sync/ops/a/000001.json",
+            "sync/ops/b/000001.json",
+            "sync/files/aa/x.enc",
+        ]
+        try:
+            for key in keys:
+                self.assertTrue(client.put(key, b"payload"))
+            self.assertEqual(
+                client.list_prefixes("sync/ops/"),
+                ["sync/ops/a/", "sync/ops/b/"],
+            )
+        finally:
+            for key in keys:
+                self.store.pop(key, None)
+
+    def test_retry_after_dropped_connection(self) -> None:
+        """A GET whose response connection drops is retried and succeeds."""
+        client = self._client()
+        key = "a/b.txt"
+        handler = self.handler
+        try:
+            self.assertTrue(client.put(key, b"hello"))
+            handler.get_counts.pop(key, None)
+            handler.drop_next_get = True
+            self.assertEqual(client.get(key), b"hello")
+            self.assertGreaterEqual(handler.get_counts.get(key, 0), 2)
+        finally:
+            handler.drop_next_get = False
+            handler.get_counts.pop(key, None)
+            self.store.pop(key, None)
+
+    def test_connection_is_reused(self) -> None:
+        """Three sequential GETs on one thread share one keep-alive connection."""
+        import http.server
+        import threading
+        from urllib.parse import unquote, urlsplit
+
+        from vault.core.s3 import S3Client, S3Config
+
+        store = self.store
+        key = "reuse/key.txt"
+
+        class KeepAliveHandler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args: object) -> None:  # noqa: D401 - silence
+                pass
+
+            def do_GET(self) -> None:  # noqa: N802
+                parts = urlsplit(self.path).path.split("/", 2)
+                object_key = unquote(parts[2]) if len(parts) > 2 else ""
+                data = store.get(object_key)
+                if data is None:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        class CountingServer(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+
+            def __init__(self, address: tuple[str, int]) -> None:
+                self.connection_count = 0
+                self._count_lock = threading.Lock()
+                super().__init__(address, KeepAliveHandler)
+
+            def get_request(self):  # type: ignore[no-untyped-def]
+                request, client_address = super().get_request()
+                with self._count_lock:
+                    self.connection_count += 1
+                return request, client_address
+
+        server = CountingServer(("127.0.0.1", 0))
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        host, port = server.server_address
+        client = S3Client(
+            S3Config(
+                enabled=True,
+                bucket="bucket",
+                endpoint=f"http://{host}:{port}",
+                region="us-east-1",
+                access_key="AKIAEXAMPLE",
+                secret_key="secret",
+            )
+        )
+        try:
+            store[key] = b"keep-alive"
+            self.assertEqual(client.get(key), b"keep-alive")
+            self.assertEqual(client.get(key), b"keep-alive")
+            self.assertEqual(client.get(key), b"keep-alive")
+            self.assertEqual(server.connection_count, 1)
+        finally:
+            try:
+                client.backend._drop_connection()
+            finally:
+                server.shutdown()
+                server.server_close()
+                store.pop(key, None)
 
     def test_sync_manager_over_stdlib(self) -> None:
         """The whole lock + mirror flow works over the stdlib HTTP backend."""

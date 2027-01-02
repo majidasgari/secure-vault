@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -39,6 +41,17 @@ class FakeBucket:
             if key.startswith(prefix)
         ]
 
+    def list_prefixes(self, prefix: str) -> list[str]:
+        found: set[str] = set()
+        for key in self.objects:
+            if not key.startswith(prefix):
+                continue
+            rest = key[len(prefix) :]
+            name, separator, _tail = rest.partition("/")
+            if separator and name:
+                found.add(f"{prefix}{name}/")
+        return sorted(found)
+
 
 class _PreconditionBucket(FakeBucket):
     """A bucket that answers like S3: an existing object under ``IfNoneMatch`` is a 412 (False)."""
@@ -58,8 +71,50 @@ class _CountingBucket(FakeBucket):
         self.gets = 0
 
     def get(self, key: str) -> bytes | None:
-        self.gets += 1
+        if key.endswith(".json"):
+            self.gets += 1
         return super().get(key)
+
+
+class _RecordingBucket(FakeBucket):
+    """A bucket that records the calls a transport makes through it."""
+
+    def __init__(self, source: FakeBucket) -> None:
+        super().__init__()
+        self.objects = source.objects
+        self.list_calls: list[str] = []
+        self.gets: list[str] = []
+
+    def get(self, key: str) -> bytes | None:
+        self.gets.append(key)
+        return super().get(key)
+
+    def list(self, prefix: str) -> list[dict[str, object]]:
+        self.list_calls.append(prefix)
+        return super().list(prefix)
+
+
+class _SlowBucket(FakeBucket):
+    """A bucket whose GETs take a while, so overlapping reads can be observed."""
+
+    def __init__(self, source: FakeBucket, delay: float = 0.05) -> None:
+        super().__init__()
+        self.objects = source.objects
+        self.delay = delay
+        self._lock = threading.Lock()
+        self._in_flight = 0
+        self.max_in_flight = 0
+
+    def get(self, key: str) -> bytes | None:
+        with self._lock:
+            self._in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self._in_flight)
+        try:
+            time.sleep(self.delay)
+            return super().get(key)
+        finally:
+            with self._lock:
+                self._in_flight -= 1
 
 
 class OpsTransportTest(unittest.TestCase):
@@ -147,6 +202,54 @@ class OpsTransportTest(unittest.TestCase):
         self.assertIsNotNone(raw)
         body = json.loads(raw)
         self.assertEqual(body["vault_id"], "vault-1")
+
+    def test_a_metadata_only_push_does_not_list_the_blob_folder(self) -> None:
+        """A page of bookmark ops never asks the bucket for its blobs."""
+        for number in range(30):
+            journal.record(
+                self.index,
+                "bookmark",
+                f"bookmark-{number}.md",
+                client="phone",
+                payload={"url": f"https://example.com/{number}", "title": f"n{number}"},
+            )
+        bucket = _RecordingBucket(self.bucket)
+        transport = sync_ops.OpsTransport(
+            bucket, prefix="sync/", vault_id="vault-1", client_id="phone"
+        )
+
+        result = transport.push(self.index)
+
+        self.assertEqual(result["pushed"], 30)
+        self.assertNotIn("sync/files/", bucket.list_calls)
+
+    def test_remote_clients_uses_prefix_listing_without_listing_keys(self) -> None:
+        """Client ids come from CommonPrefixes, not from a full listing of every op."""
+        self.bucket.objects["sync/ops/desktop/000001.json"] = b"{}"
+        self.bucket.objects["sync/ops/phone/HEAD"] = b"{}"
+        self.bucket.objects["sync/files/aa/x.enc"] = b"x"
+        bucket = _RecordingBucket(self.bucket)
+        transport = sync_ops.OpsTransport(
+            bucket, prefix="sync/", vault_id="vault-1", client_id="phone"
+        )
+
+        self.assertEqual(transport.remote_clients(), ["desktop", "phone"])
+        self.assertEqual(bucket.list_calls, [], "list_prefixes replaces the key listing")
+
+    def test_remote_clients_falls_back_for_a_client_without_list_prefixes(self) -> None:
+        """An old/fake client that cannot list prefixes keeps using the full listing."""
+
+        class _NoPrefixBucket(FakeBucket):
+            list_prefixes = None
+
+        self.bucket.objects["sync/ops/desktop/000001.json"] = b"{}"
+        bucket = _NoPrefixBucket()
+        bucket.objects = self.bucket.objects
+        transport = sync_ops.OpsTransport(
+            bucket, prefix="sync/", vault_id="vault-1", client_id="phone"
+        )
+
+        self.assertEqual(transport.remote_clients(), ["desktop"])
 
     def test_a_restored_index_does_not_replay_the_bucket_history(self) -> None:
         """Restoring adopts a peer's index: its ops are already local (journal_out), not "unseen".
@@ -364,6 +467,170 @@ class OpsTransportTest(unittest.TestCase):
         self.assertEqual(result["gaps"], [], "the stream's base is not a hole")
         self.assertEqual(result["applied"], 2)
         self.assertIsNotNone(self.index.get_file("n7031.md"))
+
+    def test_a_partial_pull_after_the_cursor_reads_head_instead_of_listing(self) -> None:
+        """With a cursor and a healthy HEAD, no per-client key listing is needed."""
+        other = tmp_vault()
+        try:
+            desktop = sync_ops.OpsTransport(
+                self.bucket, prefix="sync/", vault_id="vault-1", client_id="desktop"
+            )
+            for number in range(1, 4):
+                journal.record(
+                    other.index,
+                    "put",
+                    f"n{number}.md",
+                    client="desktop",
+                    payload={"blob_id": f"b{number}", "size": 1},
+                )
+            desktop.push(other.index)
+            self.assertEqual(self.transport.pull(self.index, max_ops=1)["applied"], 1)
+
+            bucket = _RecordingBucket(self.bucket)
+            transport = sync_ops.OpsTransport(
+                bucket, prefix="sync/", vault_id="vault-1", client_id="phone"
+            )
+            result = transport.pull(self.index, max_ops=1)
+
+            self.assertEqual(result["applied"], 1, "op 2 is the next contiguous op")
+            self.assertTrue(result["more"], "op 3 is still waiting")
+            self.assertEqual(bucket.list_calls, [], "a healthy HEAD replaces every listing")
+            self.assertEqual(
+                bucket.gets.count("sync/ops/desktop/HEAD"), 1, "HEAD is read once per pull"
+            )
+        finally:
+            other.close()
+
+    def test_a_pull_fetches_the_slice_in_parallel(self) -> None:
+        """The independent op reads overlap instead of running one after the other."""
+        other = tmp_vault()
+        try:
+            desktop = sync_ops.OpsTransport(
+                self.bucket, prefix="sync/", vault_id="vault-1", client_id="desktop"
+            )
+            for number in range(8):
+                journal.record(
+                    other.index,
+                    "put",
+                    f"n{number}.md",
+                    client="desktop",
+                    payload={"blob_id": f"b{number}", "size": 1},
+                )
+            desktop.push(other.index)
+
+            bucket = _SlowBucket(self.bucket)
+            transport = sync_ops.OpsTransport(
+                bucket, prefix="sync/", vault_id="vault-1", client_id="phone"
+            )
+            result = transport.pull(self.index)
+
+            self.assertEqual(result["applied"], 8)
+            self.assertGreaterEqual(
+                bucket.max_in_flight, 2, "op reads overlap instead of fetching one at a time"
+            )
+        finally:
+            other.close()
+
+    def test_a_pull_without_a_head_falls_back_to_listing_after_the_cursor(self) -> None:
+        """A peer with a cursor but no HEAD is read through the old listing path."""
+        other = tmp_vault()
+        try:
+            desktop = sync_ops.OpsTransport(
+                self.bucket, prefix="sync/", vault_id="vault-1", client_id="desktop"
+            )
+            for number in range(1, 4):
+                journal.record(
+                    other.index,
+                    "put",
+                    f"n{number}.md",
+                    client="desktop",
+                    payload={"blob_id": f"b{number}", "size": 1},
+                )
+            desktop.push(other.index)
+            self.assertEqual(self.transport.pull(self.index, max_ops=1)["applied"], 1)
+            self.bucket.delete("sync/ops/desktop/HEAD")
+
+            bucket = _RecordingBucket(self.bucket)
+            transport = sync_ops.OpsTransport(
+                bucket, prefix="sync/", vault_id="vault-1", client_id="phone"
+            )
+            result = transport.pull(self.index)
+
+            self.assertEqual(result["applied"], 2, "the fallback listing finds the remaining ops")
+            self.assertEqual(result["gaps"], [])
+            self.assertIn("sync/ops/desktop/", bucket.list_calls)
+            self.assertIsNotNone(self.index.get_file("n3.md"))
+        finally:
+            other.close()
+
+    def test_a_head_without_a_sequence_falls_back_to_listing(self) -> None:
+        """A HEAD carrying no ``seq`` is unusable; the peer's objects are listed instead."""
+        other = tmp_vault()
+        try:
+            desktop = sync_ops.OpsTransport(
+                self.bucket, prefix="sync/", vault_id="vault-1", client_id="desktop"
+            )
+            for number in range(1, 4):
+                journal.record(
+                    other.index,
+                    "put",
+                    f"n{number}.md",
+                    client="desktop",
+                    payload={"blob_id": f"b{number}", "size": 1},
+                )
+            desktop.push(other.index)
+            self.assertEqual(self.transport.pull(self.index, max_ops=1)["applied"], 1)
+            self.bucket.objects["sync/ops/desktop/HEAD"] = json.dumps(
+                {"client": "desktop", "vault_id": "vault-1"}
+            ).encode("utf-8")
+
+            bucket = _RecordingBucket(self.bucket)
+            transport = sync_ops.OpsTransport(
+                bucket, prefix="sync/", vault_id="vault-1", client_id="phone"
+            )
+            result = transport.pull(self.index)
+
+            self.assertEqual(result["applied"], 2, "the fallback listing finds the remaining ops")
+            self.assertIn("sync/ops/desktop/", bucket.list_calls)
+            self.assertIsNotNone(self.index.get_file("n3.md"))
+        finally:
+            other.close()
+
+    def test_a_stale_head_is_only_a_guide(self) -> None:
+        """A HEAD behind the real stream delays the unseen tail; it never skips or corrupts it."""
+        other = tmp_vault()
+        try:
+            desktop = sync_ops.OpsTransport(
+                self.bucket, prefix="sync/", vault_id="vault-1", client_id="desktop"
+            )
+            for number in range(1, 4):
+                journal.record(
+                    other.index,
+                    "put",
+                    f"n{number}.md",
+                    client="desktop",
+                    payload={"blob_id": f"b{number}", "size": 1},
+                )
+            desktop.push(other.index)
+            self.assertEqual(self.transport.pull(self.index, max_ops=1)["applied"], 1)
+
+            # HEAD now claims only two ops exist, while op 3 is still in the bucket.
+            self.bucket.objects["sync/ops/desktop/HEAD"] = json.dumps(
+                {"client": "desktop", "seq": 2, "vault_id": "vault-1", "at": journal.now_ms()}
+            ).encode("utf-8")
+
+            first = self.transport.pull(self.index)
+
+            self.assertEqual(first["applied"], 1, "only op 2 is inside the HEAD's range")
+            self.assertFalse(first["more"])
+            self.assertIsNone(self.index.get_file("n3.md"), "op 3 is not listed while HEAD says 2")
+
+            second = self.transport.pull(self.index)
+
+            self.assertEqual(second["applied"], 0)
+            self.assertIsNone(self.index.get_file("n3.md"), "op 3 stays blocked until HEAD moves")
+        finally:
+            other.close()
 
     def test_an_op_whose_blob_is_gone_is_skipped_not_a_stall(self) -> None:
         """One lost blob must not freeze the rest of that client's stream for good."""

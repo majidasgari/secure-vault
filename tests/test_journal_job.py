@@ -16,6 +16,7 @@ import unittest
 
 from vault.api.service import QUIET_METHODS, ROLE_MCP, ROLE_UI, Service
 from vault.core.journal_job import JournalSyncJob
+from vault.errors import SyncError
 
 
 class _FakeSession:
@@ -99,6 +100,19 @@ class JournalSyncJobTest(unittest.TestCase):
         state = job.status()
         self.assertFalse(state["running"])
         self.assertIn("s3 down", str(state["error"]))
+
+    def test_sync_error_details_are_reported_in_the_error(self) -> None:
+        class DetailedFailure(_FakeSession):
+            def sync_journal(self, *, max_ops: int | None = None, progress: object = None) -> dict:
+                raise SyncError("s3_request_failed", details={"key": "k", "reason": "timed out"})
+
+        job = JournalSyncJob(DetailedFailure([]))
+        job.start()
+        self._wait(job)
+        self.assertEqual(
+            job.status()["error"],
+            "SyncError: s3_request_failed (key=k, reason=timed out)",
+        )
 
     def test_cancel_stops_after_the_slice_in_flight(self) -> None:
         gate = threading.Event()

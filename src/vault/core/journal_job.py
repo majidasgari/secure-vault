@@ -143,7 +143,14 @@ class JournalSyncJob:
                 self._state["error"] = "sync_too_many_slices"
         except Exception as exc:  # noqa: BLE001 - the job reports, it never crashes the app
             LOG.exception("journal sync job failed")
-            self._state["error"] = f"{type(exc).__name__}: {exc}"
+            details = getattr(exc, "details", None)
+            if isinstance(details, dict) and details:
+                detail_text = ", ".join(
+                    f"{key}={value}" for key, value in sorted(details.items())
+                )
+                self._state["error"] = f"{type(exc).__name__}: {exc} ({detail_text})"
+            else:
+                self._state["error"] = f"{type(exc).__name__}: {exc}"
         finally:
             self._state["running"] = False
             self._state["phase"] = "done"

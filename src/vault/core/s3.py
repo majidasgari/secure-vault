@@ -4,7 +4,7 @@ The client has **two interchangeable backends**:
 
 * `boto3` (in ``requirements-s3.txt``) when it is installed; and
 * a dependency-free **stdlib** backend (``http.client`` + AWS SigV4) that works for the
-  four operations the sync needs — ``get``/``put``/``delete``/``list``.
+  operations the sync needs — ``get``/``put``/``delete``/``list``/``list_prefixes``.
 
 The stdlib backend exists because a machine may not be able to install boto3 at all
 (no PyPI access, locked-down host). It signs requests with SigV4 over
@@ -19,6 +19,8 @@ import hashlib
 import hmac
 import http.client
 import ssl
+import threading
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -35,6 +37,10 @@ _READ_TIMEOUT = 15
 #: fills the socket buffer and a 15-second write timeout aborts the upload mid-way.
 _UPLOAD_TIMEOUT = 300
 _LARGE_BODY_BYTES = 1 << 20
+#: Transient socket failures (reset, dropped connection, read timeout) are retried a few
+#: times with a growing pause, always on a fresh connection and with a fresh signature.
+_ATTEMPTS = 6
+_RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0, 8.0)
 
 _SIGV4_ALGORITHM = "AWS4-HMAC-SHA256"
 _SERVICE = "s3"
@@ -206,6 +212,29 @@ class _BotoBackend:
                 return entries
             marker = response.get("NextContinuationToken")
 
+    def list_prefixes(self, prefix: str) -> list[str]:
+        """List the immediate "folders" (common prefixes) under ``prefix``."""
+        prefixes: list[str] = []
+        token: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {
+                "Bucket": self.config.bucket,
+                "Prefix": prefix,
+                "Delimiter": "/",
+            }
+            if token:
+                kwargs["ContinuationToken"] = token
+            response = self._client.list_objects_v2(**kwargs)
+            for item in response.get("CommonPrefixes", []) or []:
+                value = item.get("Prefix")
+                if value:
+                    prefixes.append(str(value))
+            if not response.get("IsTruncated"):
+                return prefixes
+            token = response.get("NextContinuationToken")
+            if not token:
+                return prefixes
+
 
 class _StdlibBackend:
     """S3 over ``http.client`` with hand-rolled AWS SigV4 (no third-party dependency)."""
@@ -229,6 +258,10 @@ class _StdlibBackend:
             self.host = f"{config.bucket.strip()}.s3.{self.region}.amazonaws.com"
             self.base_path = ""
             self._virtual = True
+        self._ssl_context = (
+            ssl.create_default_context() if self.scheme == "https" else None
+        )
+        self._local = threading.local()
 
     # ------------------------------------------------------------------ signing
     def _object_path(self, key: str | None, query: dict[str, str]) -> tuple[str, str]:
@@ -247,20 +280,54 @@ class _StdlibBackend:
         )
         return path, canonical_query
 
-    def _request(
+    def _connection(self, timeout: float) -> Any:
+        """Return this thread's persistent connection for the configured endpoint.
+
+        ``timeout`` is the connect timeout (the short cap).  The per-request read/write
+        timeout is applied to the socket by :meth:`_request` once it is connected.
+        """
+        parsed = urllib.parse.urlsplit(f"{self.scheme}://{self.host}")
+        target = (self.scheme, parsed.hostname, parsed.port, id(self._ssl_context))
+        conn = getattr(self._local, "connection", None)
+        if conn is not None and getattr(self._local, "target", None) == target:
+            return conn
+        self._drop_connection()
+        if self.scheme == "https":
+            conn = http.client.HTTPSConnection(
+                parsed.hostname,
+                parsed.port,
+                timeout=timeout,
+                context=self._ssl_context,
+            )
+        else:
+            conn = http.client.HTTPConnection(
+                parsed.hostname, parsed.port, timeout=timeout
+            )
+        self._local.connection = conn
+        self._local.target = target
+        return conn
+
+    def _drop_connection(self) -> None:
+        """Close and forget this thread's connection (it may be broken or closed)."""
+        conn = getattr(self._local, "connection", None)
+        for attribute in ("connection", "target"):
+            if hasattr(self._local, attribute):
+                delattr(self._local, attribute)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001 - cleanup must not mask the real error
+                pass
+
+    def _signed_headers(
         self,
         method: str,
-        key: str | None,
-        *,
-        query: dict[str, str] | None = None,
-        body: bytes = b"",
-        extra_headers: dict[str, str] | None = None,
-    ) -> tuple[int, dict[str, str], bytes]:
-        """Sign and send one request; return ``(status, headers, body)``."""
-        query = query or {}
-        path, canonical_query = self._object_path(key, query)
-        target = f"{path}?{canonical_query}" if canonical_query else path
-
+        path: str,
+        canonical_query: str,
+        body: bytes,
+        extra_headers: dict[str, str] | None,
+    ) -> dict[str, str]:
+        """Build the SigV4 headers for one request attempt (fresh timestamp)."""
         now = datetime.now(timezone.utc)
         amz_date = now.strftime("%Y%m%dT%H%M%SZ")
         datestamp = now.strftime("%Y%m%d")
@@ -300,34 +367,61 @@ class _StdlibBackend:
             f"{_SIGV4_ALGORITHM} Credential={self.config.access_key}/{scope}, "
             f"SignedHeaders={signed_headers}, Signature={signature}"
         )
+        return headers
 
-        parsed = urllib.parse.urlsplit(f"{self.scheme}://{self.host}")
-        timeout = request_timeout(body)
-        if self.scheme == "https":
-            conn: Any = http.client.HTTPSConnection(
-                parsed.hostname,
-                parsed.port,
-                timeout=timeout,
-                context=ssl.create_default_context(),
-            )
-        else:
-            conn = http.client.HTTPConnection(
-                parsed.hostname, parsed.port, timeout=timeout
-            )
-        try:
-            conn.request(method, target, body=body or None, headers=headers)
-            response = conn.getresponse()
-            data = response.read()
-            response_headers = {k.lower(): v for k, v in response.getheaders()}
-            return int(response.status), response_headers, data
-        except SyncError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            raise SyncError(
-                "s3_request_failed", details={"key": key, "reason": str(exc)}
-            ) from exc
-        finally:
-            conn.close()
+    def _request(
+        self,
+        method: str,
+        key: str | None,
+        *,
+        query: dict[str, str] | None = None,
+        body: bytes = b"",
+        extra_headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        """Sign and send one request; return ``(status, headers, body)``."""
+        query = query or {}
+        path, canonical_query = self._object_path(key, query)
+        target = f"{path}?{canonical_query}" if canonical_query else path
+
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                headers = self._signed_headers(
+                    method, path, canonical_query, body, extra_headers
+                )
+                conn = self._connection(_CONNECT_TIMEOUT)
+                if conn.sock is None:
+                    conn.connect()
+                # The connect used the short cap; reads/writes get the request timeout.
+                conn.sock.settimeout(request_timeout(body))
+                conn.request(method, target, body=body or None, headers=headers)
+                response = conn.getresponse()
+                data = response.read()
+                response_headers = {k.lower(): v for k, v in response.getheaders()}
+                status = int(response.status)
+                close_header = response_headers.get("connection", "").strip().lower()
+                # A server that will not keep the connection alive must not leave the
+                # closed socket cached for the next request.
+                if response.will_close or close_header == "close":
+                    self._drop_connection()
+                return status, response_headers, data
+            except SyncError:
+                self._drop_connection()
+                raise
+            except (OSError, http.client.HTTPException) as exc:
+                self._drop_connection()
+                if attempt >= _ATTEMPTS:
+                    raise SyncError(
+                        "s3_request_failed",
+                        details={"key": key, "reason": str(exc)},
+                    ) from exc
+                time.sleep(_RETRY_DELAYS[attempt - 1])
+            except Exception as exc:  # noqa: BLE001
+                self._drop_connection()
+                raise SyncError(
+                    "s3_request_failed", details={"key": key, "reason": str(exc)}
+                ) from exc
 
     def _signing_key(self, datestamp: str) -> bytes:
         """Derive the SigV4 signing key for the configured region."""
@@ -386,6 +480,24 @@ class _StdlibBackend:
             if not truncated or not token:
                 return entries
 
+    def list_prefixes(self, prefix: str) -> list[str]:
+        """List the immediate "folders" (common prefixes) under ``prefix``."""
+        prefixes: list[str] = []
+        token: str | None = None
+        while True:
+            query = {"list-type": "2", "prefix": prefix, "delimiter": "/"}
+            if token:
+                query["continuation-token"] = token
+            status, _headers, body = self._request("GET", None, query=query)
+            if status != 200:
+                raise SyncError(
+                    "s3_list_failed", details={"prefix": prefix, "status": status}
+                )
+            page, truncated, token = _parse_prefixes_xml(body)
+            prefixes.extend(page)
+            if not truncated or not token:
+                return prefixes
+
 
 def _parse_list_xml(body: bytes) -> tuple[list[dict[str, Any]], bool, str | None]:
     """Parse a ListObjectsV2 response (namespace-agnostic)."""
@@ -427,6 +539,28 @@ def _parse_list_xml(body: bytes) -> tuple[list[dict[str, Any]], bool, str | None
         elif tag == "NextContinuationToken":
             token = element.text
     return entries, truncated, token
+
+
+def _parse_prefixes_xml(body: bytes) -> tuple[list[str], bool, str | None]:
+    """Parse a ListObjectsV2 response's ``CommonPrefixes`` (namespace-agnostic)."""
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as exc:
+        raise SyncError("s3_list_failed", details={"reason": f"bad_xml: {exc}"}) from exc
+    prefixes: list[str] = []
+    truncated = False
+    token: str | None = None
+    for element in root.iter():
+        tag = element.tag.rsplit("}", 1)[-1]
+        if tag == "CommonPrefixes":
+            for child in element:
+                if child.tag.rsplit("}", 1)[-1] == "Prefix" and child.text:
+                    prefixes.append(child.text)
+        elif tag == "IsTruncated":
+            truncated = (element.text or "").strip().lower() == "true"
+        elif tag == "NextContinuationToken":
+            token = element.text
+    return prefixes, truncated, token
 
 
 # ---------------------------------------------------------------------------- client
@@ -483,6 +617,10 @@ class S3Client:
     def list(self, prefix: str) -> list[dict[str, Any]]:
         """Return every object under ``prefix`` with size, ETag and modified time."""
         return self._ensure().list(prefix)
+
+    def list_prefixes(self, prefix: str) -> list[str]:
+        """Return the immediate "folders" (common prefixes) under ``prefix``."""
+        return self._ensure().list_prefixes(prefix)
 
 
 def backend_kind() -> str:

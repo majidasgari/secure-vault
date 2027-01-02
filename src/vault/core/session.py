@@ -3298,14 +3298,27 @@ class VaultSession:
                 "hermes-browser", str(url)
             )
             if existing is not None:
-                self.save_bookmark(
-                    bookmark_id=existing["id"],
-                    url=url,
-                    title=title,
-                    description=existing["description"],
-                    category=category,
-                    actor=actor,
-                )
+                unchanged = False
+                try:
+                    norm_title = browser_data.normalize_bookmark_title(title)
+                    norm_category = browser_data.normalize_bookmark_category(category)
+                except VaultError:
+                    # Let save_bookmark raise the same validation error as before.
+                    pass
+                else:
+                    unchanged = (
+                        norm_title == existing["title"]
+                        and norm_category == existing["category"]
+                    )
+                if not unchanged:
+                    self.save_bookmark(
+                        bookmark_id=existing["id"],
+                        url=url,
+                        title=title,
+                        description=existing["description"],
+                        category=category,
+                        actor=actor,
+                    )
             else:
                 self.save_bookmark(
                     bookmark_id=browser_data.hermes_bookmark_id(str(url)),

@@ -1688,6 +1688,44 @@ class BrowserSyncBridgeTest(unittest.TestCase):
         self.assertIsNotNone(self.session.store.get_bookmark(manual["id"]))
         self.assertEqual(self.session.store.count_bookmarks(), 1)
 
+    def test_sync_bookmarks_noop_is_silent_and_changed_row_adds_one_op(self) -> None:
+        url = "https://hermes-bookmark-noop.example/a"
+        items = [{"url": url, "title": "هرمس", "category": "کار"}]
+        hermes_id = bd.hermes_bookmark_id(url)
+
+        def bookmark_ops() -> list[dict]:
+            rows = self.session.index.conn.execute(
+                "SELECT json FROM journal_out"
+            ).fetchall()
+            ops: list[dict] = []
+            for row in rows:
+                op = json.loads(str(row["json"]))
+                if op.get("kind") == "bookmark":
+                    ops.append(op)
+            return ops
+
+        first = self.bridge.sync_bookmarks(items, [])
+        self.assertEqual(first, {"upserted": 1, "removed": 0, "skipped": 0})
+        created = self.session.store.get_bookmark(hermes_id)
+        self.assertIsNotNone(created)
+        self.assertEqual(len(bookmark_ops()), 1)
+
+        before = len(bookmark_ops())
+        second = self.bridge.sync_bookmarks(items, [])
+        self.assertEqual(second, {"upserted": 1, "removed": 0, "skipped": 0})
+        self.assertEqual(len(bookmark_ops()), before)
+        unchanged = self.session.store.get_bookmark(hermes_id)
+        self.assertEqual(unchanged["updated_at"], created["updated_at"])
+
+        changed = self.bridge.sync_bookmarks(
+            [{"url": url, "title": "عنوان تازه", "category": "دسته تازه"}], []
+        )
+        self.assertEqual(changed, {"upserted": 1, "removed": 0, "skipped": 0})
+        self.assertEqual(len(bookmark_ops()), before + 1)
+        updated = self.session.store.get_bookmark(hermes_id)
+        self.assertEqual(updated["title"], "عنوان تازه")
+        self.assertEqual(updated["category"], "دسته تازه")
+
     def test_sync_chats_updates_same_id_and_isolates_bad_chat(self) -> None:
         chat = {
             "id": "hermes-chat-1",

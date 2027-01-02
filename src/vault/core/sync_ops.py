@@ -9,9 +9,10 @@ and no lock is needed:
 ```
 
 ``push`` publishes unpublished ops and only marks them published after the object was accepted;
-``pull`` lists what is there (never trusting HEAD for the set), applies what this client has not seen,
-and **stops at a gap**: applying op 43 while 42 is still in flight would be exactly the silent
-divergence this design exists to prevent.
+``pull`` uses a peer's HEAD as a guide once this client has a cursor for it (listing the objects
+only when the HEAD is missing or unusable), applies what this client has not seen, and **stops at
+a gap**: applying op 43 while 42 is still in flight would be exactly the silent divergence this
+design exists to prevent.
 """
 
 from __future__ import annotations
@@ -35,6 +36,10 @@ HEAD_NAME = "HEAD"
 #: How many objects one push keeps in flight. A PUT costs about a second on a slow bucket and the
 #: ops are independent objects, so a backlog of thousands goes out in minutes, not hours.
 PUSH_WORKERS = 8
+
+#: How many objects one pull fetches in flight. Like ``PUSH_WORKERS``, this is about a slow bucket:
+#: the ops of a slice are independent reads, so a backlog comes in together instead of one by one.
+PULL_WORKERS = 8
 
 
 def _noop_progress(phase: str, done: int, total: int) -> None:
@@ -157,9 +162,6 @@ class OpsTransport:
         pushed: list[str] = []
         published = 0
         failed = 0
-        # One listing tells us which blobs the bucket already has: probing them one by one costs a
-        # slow 412 per op, and the legacy mirror left every blob behind.
-        existing = self._bucket_blobs()
         # How many ops this slice is supposed to move, for the caller's progress bar. Computed once
         # so the bar has a stable denominator while the slice runs.
         target = 0
@@ -176,7 +178,7 @@ class OpsTransport:
                 if published >= max_ops:
                     break
                 ops = ops[: max(1, max_ops - published)]
-            batch = self._publish(ops, existing, base=published, target=target)
+            batch = self._publish(ops, base=published, target=target)
             pushed.extend(batch["pushed"])
             failed = batch["failed"]
             if pushed:
@@ -193,7 +195,6 @@ class OpsTransport:
     def _publish(
         self,
         ops: list[dict[str, Any]],
-        existing: set[str],
         *,
         base: int = 0,
         target: int = 0,
@@ -205,6 +206,15 @@ class OpsTransport:
 
         ``base``/``target`` only describe this page's share of the slice for the progress sink.
         """
+        # One listing tells us which blobs the bucket already has: probing them one by one costs a
+        # slow 412 per op, and the legacy mirror left every blob behind. Only a page with content
+        # needs it — a metadata-only page (bookmarks, tags, ...) never mentions a blob.
+        existing: set[str] = set()
+        if any(
+            str(op.get("kind")) in ("put", "chat") and dict(op.get("payload") or {}).get("blob_id")
+            for op in ops
+        ):
+            existing = self._bucket_blobs()
         finished = itertools.count(1)
 
         def report() -> None:
@@ -277,10 +287,22 @@ class OpsTransport:
     # ------------------------------------------------------------------ pull
     def remote_clients(self) -> list[str]:
         """Return every client id that has a prefix in the bucket (including this one)."""
-        keys = self.client.list(self.ops_root())
+        root = self.ops_root()
+        list_prefixes = getattr(self.client, "list_prefixes", None)
+        if callable(list_prefixes):
+            found: set[str] = set()
+            for entry in list_prefixes(root):
+                if isinstance(entry, dict):
+                    entry = entry.get("Prefix") or entry.get("prefix") or entry.get("key") or ""
+                rest = str(entry)[len(root) :]
+                name = rest.strip("/")
+                if name:
+                    found.add(name)
+            return sorted(found)
+        keys = self.client.list(root)
         found: set[str] = set()
         for entry in keys:
-            rest = str(entry.get("key", ""))[len(self.ops_root()) :]
+            rest = str(entry.get("key", ""))[len(root) :]
             name, _, _ = rest.partition("/")
             if name:
                 found.add(name)
@@ -292,47 +314,105 @@ class OpsTransport:
         ``max_ops`` applies at most that many and reports ``more`` so a caller can keep the pull out
         of its event loop: applying is idempotent, so the next call simply continues where the
         cursor is.
+
+        Once this client has a cursor for a peer, the peer's HEAD describes the contiguous ops that
+        follow it, so the per-client listing is skipped unless the HEAD is missing or unusable. A
+        HEAD that lags the real stream only delays those ops until it advances: it is a guide, not
+        the source of truth for what exists.
         """
         applied = 0
         conflicts = 0
         duplicates = 0
         gaps: list[dict[str, Any]] = []
         skipped: list[dict[str, Any]] = []
-        more = False
-        # One listing per peer, first, so the progress sink has a real denominator before the
-        # first (slow) GET: the fetch loop below is where the minutes go.
-        plan: list[tuple[str, int, list[int]]] = []
+        # Plan every peer before the first progress call so the sink has a real denominator. HEADs
+        # are read here, once per peer, and the global slice budget is spent across peers.
+        remaining = max_ops
+        plan: list[tuple[str, list[int]]] = []
+        known_total = 0
         for client in self.remote_clients():
             if client == self.client_id:
                 continue  # our own ops are already applied here
             seen = self._cursor(index, client)
-            keys = self._op_keys(client)
-            if not keys:
+            if seen == 0:
+                # A device restored from another device's index keeps numbering from the counter
+                # it inherited, so its first published op can be far past 1. For a client we have
+                # never applied anything from, that first op is the stream's base — not a gap.
+                keys = self._op_keys(client)
+                available = sorted(int(seq) for seq in keys if int(seq) > seen)
+                if not available:
+                    continue
+                expected = min(available)
+                queued: list[int] | None = available
+                known = len(available)
+            else:
+                raw = self.client.get(self.head_key(client))
+                head: Any = None
+                if raw is not None:
+                    try:
+                        head = json.loads(raw.decode("utf-8"))
+                    except (ValueError, UnicodeDecodeError):
+                        head = None
+                head_seq: int | None = None
+                if isinstance(head, dict) and head.get("seq") not in (None, ""):
+                    try:
+                        head_seq = int(head.get("seq") or 0)
+                    except (TypeError, ValueError):
+                        head_seq = None
+                if head_seq is None:
+                    # No usable HEAD (missing, unreadable or not a sequence): list the objects.
+                    keys = self._op_keys(client)
+                    queued = sorted(int(seq) for seq in keys if int(seq) > seen)
+                    if not queued:
+                        continue
+                    expected = seen + 1
+                    known = len(queued)
+                else:
+                    if head_seq <= seen:
+                        continue  # the HEAD says there is nothing new (yet)
+                    expected = seen + 1
+                    known = head_seq - seen
+                    queued = None
+            known_total += known
+            take = known if remaining is None else min(known, remaining)
+            if take <= 0:
                 continue
-            available = sorted(int(seq) for seq in keys if int(seq) > seen)
-            if available:
-                plan.append((client, seen, available))
-        total = sum(len(available) for _, _, available in plan)
-        if max_ops is not None:
-            total = min(total, max_ops)
+            if queued is None:
+                candidates = list(range(expected, expected + take))
+            else:
+                candidates = []
+                for seq in queued:
+                    if len(candidates) >= take:
+                        break
+                    if seq != expected + len(candidates):
+                        gaps.append(
+                            {
+                                "client": client,
+                                "missing": list(range(expected + len(candidates), seq)),
+                                "at": seq,
+                            }
+                        )
+                        break
+                    candidates.append(seq)
+            if remaining is not None:
+                remaining -= take
+            if candidates:
+                plan.append((client, candidates))
+        total = known_total if max_ops is None else min(known_total, max_ops)
+        more = max_ops is not None and known_total > max_ops
         fetched = 0
         self._progress("pull", 0, total)
-        for client, seen, available in plan:
+        for client, candidates in plan:
             batch: list[dict[str, Any]] = []
-            # A device restored from another device's index keeps numbering from the counter it
-            # inherited, so its first published op can be far past 1. For a client we have never
-            # applied anything from, that first op is the stream's base — not a gap.
-            expected = seen + 1 if seen else min(available)
-            for seq in available:
-                if max_ops is not None and len(batch) >= max_ops:
-                    more = True
-                    break
-                if seq != expected:
-                    gaps.append(
-                        {"client": client, "missing": list(range(expected, seq)), "at": seq}
-                    )
-                    break
-                body = self.client.get(self.client_prefix(client) + self.op_key(client, seq))
+
+            def fetch(seq: int, _client: str = client) -> bytes | None:
+                return self.client.get(self.client_prefix(_client) + self.op_key(_client, seq))
+
+            # The ops are independent objects: fetch the whole slice at once and consume the
+            # results in sequence order so the gap rules below still see one stream in order.
+            with ThreadPoolExecutor(max_workers=PULL_WORKERS) as pool:
+                bodies = list(pool.map(fetch, candidates))
+            for seq, body in zip(candidates, bodies):
                 if body is None:
                     gaps.append({"client": client, "missing": [seq], "at": seq})
                     break
@@ -351,7 +431,6 @@ class OpsTransport:
                         skipped.append(
                             {"client": client, "seq": seq, "blob": str(payload["blob_id"])}
                         )
-                        expected += 1
                         fetched += 1
                         self._progress("pull", fetched, total)
                         continue
@@ -361,7 +440,6 @@ class OpsTransport:
                         details={"remote": str(op["vault_id"]), "local": self.vault_id},
                     )
                 batch.append(op)
-                expected += 1
                 fetched += 1
                 self._progress("pull", fetched, total)
             if batch:
